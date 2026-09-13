@@ -27,17 +27,16 @@
     "prepare": "vp config"
   },
   "dependencies": {
-    "@antfu/install-pkg": "^1.1.0",
-    "commander": "^14.0.3",
-    "inquirer": "^13.2.2",
-    "semver": "^7.7.4"
+    "@antfu/install-pkg": "^2.0.1",
+    "commander": "^15.0.0",
+    "inquirer": "^14.2.2",
+    "semver": "^7.8.5"
   },
   "devDependencies": {
-    "@types/node": "^25.2.3",
-    "@types/semver": "^7.7.1",
-    "tsdown": "^0.20.3",
-    "typescript": "^5.9.3",
-    "vite-plus": "^0.1.20"
+    "@types/node": "^25.9.6",
+    "@types/semver": "^7.8.0",
+    "typescript": "^6.0.3",
+    "vite-plus": "^0.3.1"
   },
-  "packageManager": "pnpm@10.33.2"
+  "packageManager": "pnpm@12.4.1"
 }
