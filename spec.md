@@ -25,6 +25,16 @@
 
 ## core features
 
+### `mcutil init` / `mcutil create [folder]`
+
+GitHubの `scriptapi-addon-template` の最新 `main` を `git clone --depth 1` で取得して展開する。`.git` は展開しない。
+
+- `init`: 現在のフォルダへ展開
+- `create`: フォルダ名またはパスを入力（引数でも指定可能）。相対パスは現在のフォルダを基準に解決し、絶対パスも使用可能。既存フォルダへも展開可能
+- 同名ファイルがあれば、最初に一度「置き替え」「skip」「展開側の名前に連番を付ける」から選び、すべての衝突へ適用
+- `manifest.json` のheaderと各moduleのUUIDを個別に生成
+- アドオン名を入力し、`manifest.json` の `header.name` に設定。初期値は展開先フォルダ名
+
 ### `mcutil link`
 
 今いるフォルダをマイクラ統合版内のアドオンフォルダにリンクする (mklink /D "%TARGET_DIR%" "%CUR_DIR%")
@@ -42,6 +52,8 @@
 対象: `@minecraft/server` `@minecraft/server-ui` `@minecraft/server-net` `@minecraft/server-admin` `@minecraft/diagnostics` `@minecraft/vanilla-data` `@minecraft/server-gametest`
 npm apiからバージョン一覧を取得し、release, stable-beta, preview-beta等で利用可能なバージョンを選択してインストールできるようにする
 `@minecraft/vanilla-data` 以外は、stable, previewごとに全パッケージへ共通するMinecraftバージョンへ一括更新できるようにする
+任意の複数パッケージ選択も可能にし、インストール済みを初期選択する。`@minecraft/vanilla-data` は個別更新のみ
+インストール成功後、manifest.jsonがあれば選択したScript APIモジュールのdependenciesを追加・更新。プレリリースは `"beta"`、安定版はsemver文字列。`@minecraft/vanilla-data` は対象外
 ちゃんとソートして見やすくする
 現在のバージョンもpackage.jsonから取得し、表示する
 使用するパッケージマネージャーを自動検出。不明な場合は選択肢を表示

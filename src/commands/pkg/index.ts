@@ -2,6 +2,7 @@ import { Command } from 'commander';
 import inquirer, { DistinctQuestion } from 'inquirer';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import semver from 'semver';
 import { installPackage } from '@antfu/install-pkg';
 import {
   compareVersion,
@@ -36,7 +37,9 @@ export function getInstalledBulkPackages(pkgJson: PackageJson): PackageInfo[] {
   return BULK_PACKAGES.filter((pkg) => getCurrentVersion(pkgJson, pkg.name) !== null);
 }
 
-async function promptForPackage(pkgJson: PackageJson): Promise<PackageInfo | 'all' | null> {
+async function promptForPackage(
+  pkgJson: PackageJson,
+): Promise<PackageInfo | 'all' | 'multiple' | null> {
   const installedBulkPackages = getInstalledBulkPackages(pkgJson);
   const choices = PACKAGES.map((pkg) => {
     const current = getCurrentVersion(pkgJson, pkg.name);
@@ -44,12 +47,13 @@ async function promptForPackage(pkgJson: PackageJson): Promise<PackageInfo | 'al
     return { name: label, value: pkg };
   });
 
-  const questions: DistinctQuestion<{ target: PackageInfo | 'all' }>[] = [
+  const questions: DistinctQuestion<{ target: PackageInfo | 'all' | 'multiple' }>[] = [
     {
       name: 'target',
       type: 'select',
       message: 'Select package:',
       choices: [
+        { name: 'Select multiple packages', value: 'multiple' as const },
         ...(installedBulkPackages.length
           ? [{ name: 'All installed packages', value: 'all' as const }]
           : []),
@@ -58,8 +62,25 @@ async function promptForPackage(pkgJson: PackageJson): Promise<PackageInfo | 'al
     },
   ];
 
-  const { target } = await inquirer.prompt<{ target: PackageInfo | 'all' }>(questions);
+  const { target } = await inquirer.prompt<{ target: PackageInfo | 'all' | 'multiple' }>(questions);
   return target ?? null;
+}
+
+async function promptForBulkPackages(pkgJson: PackageJson): Promise<PackageInfo[]> {
+  const { selected } = await inquirer.prompt<{ selected: PackageInfo[] }>([
+    {
+      name: 'selected',
+      type: 'checkbox',
+      message: 'Select packages to update:',
+      choices: BULK_PACKAGES.map((pkg) => ({
+        name: `${pkg.name} (current: ${getCurrentVersion(pkgJson, pkg.name) ?? '-'})`,
+        value: pkg,
+        checked: getCurrentVersion(pkgJson, pkg.name) !== null,
+      })),
+      validate: (value: PackageInfo[]) => value.length > 0 || 'Select at least one package.',
+    },
+  ]);
+  return selected;
 }
 
 async function promptForCategory(
@@ -135,6 +156,45 @@ async function getPackageVersions(pkg: PackageInfo): Promise<string[]> {
   return pkg.exclude ? versions.filter((version) => !pkg.exclude!(version)) : versions;
 }
 
+export async function updateManifestDependency(
+  cwd: string,
+  pkg: PackageInfo,
+  version: string,
+): Promise<void> {
+  if (pkg.name === '@minecraft/vanilla-data') return;
+
+  const manifestPath = path.join(cwd, 'manifest.json');
+  let raw: string;
+  try {
+    raw = await fs.readFile(manifestPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+
+  const manifest = JSON.parse(raw) as {
+    dependencies?: { module_name?: string; version?: string | number[] }[];
+  };
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    throw new Error(`Invalid manifest: ${manifestPath}`);
+  }
+  if (manifest.dependencies !== undefined && !Array.isArray(manifest.dependencies)) {
+    throw new Error(`Invalid manifest dependencies: ${manifestPath}`);
+  }
+
+  const parsed = semver.parse(version);
+  if (!parsed) throw new Error(`Invalid package version: ${version}`);
+  const manifestVersion = parsed.prerelease.length ? 'beta' : parsed.version;
+  const dependencies = (manifest.dependencies ??= []);
+  const existing = dependencies.filter((dependency) => dependency?.module_name === pkg.name);
+  if (existing.length) {
+    for (const dependency of existing) dependency.version = manifestVersion;
+  } else {
+    dependencies.push({ module_name: pkg.name, version: manifestVersion });
+  }
+  await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+}
+
 async function install(pkg: PackageInfo, version: string, cwd: string): Promise<void> {
   await installPackage(`${pkg.name}@${version}`, {
     silent: false,
@@ -142,12 +202,12 @@ async function install(pkg: PackageInfo, version: string, cwd: string): Promise<
     dev: pkg.dev,
     additionalArgs: ['-E'],
   });
+  await updateManifestDependency(cwd, pkg, version);
 }
 
-async function runBulkPkgFlow(cwd: string, pkgJson: PackageJson): Promise<void> {
-  const installedBulkPackages = getInstalledBulkPackages(pkgJson);
+async function runBulkPkgFlow(cwd: string, selected: PackageInfo[]): Promise<void> {
   const packages = await Promise.all(
-    installedBulkPackages.map(async (pkg) => ({ pkg, versions: await getPackageVersions(pkg) })),
+    selected.map(async (pkg) => ({ pkg, versions: await getPackageVersions(pkg) })),
   );
   const releases = getCommonMinecraftReleases(packages.map(({ versions }) => versions));
   if (!releases.length) throw new Error('No common Minecraft releases found.');
@@ -179,7 +239,12 @@ export async function runPkgFlow(): Promise<void> {
     }
 
     if (target === 'all') {
-      await runBulkPkgFlow(cwd, pkgJson);
+      await runBulkPkgFlow(cwd, getInstalledBulkPackages(pkgJson));
+      return;
+    }
+
+    if (target === 'multiple') {
+      await runBulkPkgFlow(cwd, await promptForBulkPackages(pkgJson));
       return;
     }
 

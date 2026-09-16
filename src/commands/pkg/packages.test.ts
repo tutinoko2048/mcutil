@@ -1,8 +1,46 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
-import { categorizeVersion, parseMinecraftRelease } from './packages';
+import { categorizeVersion, PACKAGES, parseMinecraftRelease } from './packages';
 import { findPackageVersion, getCommonMinecraftReleases } from './sort';
+import { getInstalledBulkPackages, updateManifestDependency } from './index';
 
 describe('Minecraft package releases', () => {
+  it('defaults bulk selection to installed packages and excludes vanilla-data', () => {
+    expect(
+      getInstalledBulkPackages({
+        devDependencies: { '@minecraft/server': '2.0.0' },
+        dependencies: { '@minecraft/vanilla-data': '1.0.0' },
+      }).map((pkg) => pkg.name),
+    ).toEqual(['@minecraft/server']);
+  });
+
+  it('maps selected package versions into manifest dependencies', async () => {
+    const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'mcutil-pkg-test-'));
+    try {
+      const manifestPath = path.join(cwd, 'manifest.json');
+      await fs.writeFile(
+        manifestPath,
+        JSON.stringify({
+          dependencies: [
+            { module_name: '@minecraft/server', version: 'beta' },
+            { uuid: 'pack-id', version: [1, 0, 0] },
+          ],
+        }),
+      );
+      await updateManifestDependency(cwd, PACKAGES[0], '2.9.0');
+      await updateManifestDependency(cwd, PACKAGES[1], '2.11.0-beta.1.26.50-preview.27');
+      await updateManifestDependency(cwd, PACKAGES[5], '1.0.0-preview');
+      expect(JSON.parse(await fs.readFile(manifestPath, 'utf8')).dependencies).toEqual([
+        { module_name: '@minecraft/server', version: '2.9.0' },
+        { uuid: 'pack-id', version: [1, 0, 0] },
+        { module_name: '@minecraft/server-ui', version: 'beta' },
+      ]);
+    } finally {
+      await fs.rm(cwd, { recursive: true, force: true });
+    }
+  });
   it('parses stable and preview suffixes', () => {
     expect(parseMinecraftRelease('2.10.0-beta.1.26.44-stable')).toEqual({
       version: '1.26.44-stable',

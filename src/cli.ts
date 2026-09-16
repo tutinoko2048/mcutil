@@ -3,6 +3,7 @@ import { Command } from 'commander';
 import inquirer, { DistinctQuestion } from 'inquirer';
 import { registerLinkCommand, runLinkFlow } from './commands/link';
 import { registerPkgCommand, runPkgFlow } from './commands/pkg';
+import { registerTemplateCommands, runCreateFlow, runInitFlow } from './commands/template';
 import pkg from '../package.json' with { type: 'json' };
 
 const program = new Command();
@@ -19,10 +20,11 @@ program
 
 registerLinkCommand(program);
 registerPkgCommand(program);
+registerTemplateCommands(program);
 
 program.action(async () => {
   type MenuAnswers = {
-    feature: 'link' | 'pkg';
+    feature: 'link' | 'pkg' | 'init' | 'create';
   };
 
   const questions: DistinctQuestion<MenuAnswers>[] = [
@@ -31,6 +33,8 @@ program.action(async () => {
       type: 'select',
       message: 'Select a core feature:',
       choices: [
+        { name: 'init', value: 'init' },
+        { name: 'create', value: 'create' },
         { name: 'pkg', value: 'pkg' },
         { name: 'link', value: 'link' },
       ],
@@ -52,6 +56,19 @@ program.action(async () => {
   if (feature === 'pkg') {
     await runPkgFlow();
   }
+  if (feature === 'init') {
+    await runInitFlow();
+  }
+  if (feature === 'create') {
+    await runCreateFlow();
+  }
 });
 
-program.parse(process.argv);
+program.parseAsync(process.argv).catch((error) => {
+  if (error.name === 'ExitPromptError') {
+    console.log('Cancelled.');
+    return;
+  }
+  console.error(error);
+  process.exitCode = 1;
+});
