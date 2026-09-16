@@ -39,8 +39,9 @@
 ### `mcutil pkg`
 
 型定義ファイルのインストール支援ツール
-対象: `@minecraft/server` `@minecraft/server-ui` `@minecraft/server-net` `@minecraft/server-admin` `@minecraft/vanilla-data`
+対象: `@minecraft/server` `@minecraft/server-ui` `@minecraft/server-net` `@minecraft/server-admin` `@minecraft/diagnostics` `@minecraft/vanilla-data` `@minecraft/server-gametest`
 npm apiからバージョン一覧を取得し、release, stable-beta, preview-beta等で利用可能なバージョンを選択してインストールできるようにする
+`@minecraft/vanilla-data` 以外は、stable, previewごとに全パッケージへ共通するMinecraftバージョンへ一括更新できるようにする
 ちゃんとソートして見やすくする
 現在のバージョンもpackage.jsonから取得し、表示する
 使用するパッケージマネージャーを自動検出。不明な場合は選択肢を表示

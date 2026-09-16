@@ -3,8 +3,19 @@ import inquirer, { DistinctQuestion } from 'inquirer';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { installPackage } from '@antfu/install-pkg';
-import { compareVersion, fetchPackageVersions } from './sort';
-import { categorizeVersion, PackageInfo, PACKAGES } from './packages';
+import {
+  compareVersion,
+  fetchPackageVersions,
+  findPackageVersion,
+  getCommonMinecraftReleases,
+} from './sort';
+import {
+  BULK_PACKAGES,
+  categorizeVersion,
+  PackageInfo,
+  PACKAGES,
+  ReleaseChannel,
+} from './packages';
 
 type PackageJson = {
   dependencies?: Record<string, string>;
@@ -21,35 +32,45 @@ function getCurrentVersion(pkgJson: PackageJson, name: string): string | null {
   return pkgJson.dependencies?.[name] ?? pkgJson.devDependencies?.[name] ?? null;
 }
 
-async function promptForPackage(pkgJson: PackageJson): Promise<PackageInfo | null> {
+export function getInstalledBulkPackages(pkgJson: PackageJson): PackageInfo[] {
+  return BULK_PACKAGES.filter((pkg) => getCurrentVersion(pkgJson, pkg.name) !== null);
+}
+
+async function promptForPackage(pkgJson: PackageJson): Promise<PackageInfo | 'all' | null> {
+  const installedBulkPackages = getInstalledBulkPackages(pkgJson);
   const choices = PACKAGES.map((pkg) => {
     const current = getCurrentVersion(pkgJson, pkg.name);
     const label = current ? `${pkg.name} (current: ${current})` : `${pkg.name} (current: -)`;
     return { name: label, value: pkg };
   });
 
-  const questions: DistinctQuestion<{ target: PackageInfo }>[] = [
+  const questions: DistinctQuestion<{ target: PackageInfo | 'all' }>[] = [
     {
       name: 'target',
       type: 'select',
       message: 'Select package:',
-      choices,
+      choices: [
+        ...(installedBulkPackages.length
+          ? [{ name: 'All installed packages', value: 'all' as const }]
+          : []),
+        ...choices,
+      ],
     },
   ];
 
-  const { target } = await inquirer.prompt<{ target: PackageInfo }>(questions);
+  const { target } = await inquirer.prompt<{ target: PackageInfo | 'all' }>(questions);
   return target ?? null;
 }
 
-async function promptForCategory<T extends Record<string, string[]>>(
+async function promptForCategory(
   pkg: PackageInfo,
-  grouped: T,
-  currentCategory?: keyof T,
-): Promise<keyof T> {
+  grouped: Partial<Record<string, string[]>>,
+  currentCategory?: string,
+): Promise<string> {
   const choices = pkg.categories
-    .filter((c) => grouped[c]?.length)
+    .filter((category) => grouped[category]?.length)
     .map((category) => {
-      const latest = grouped[category as keyof T]?.[0] ?? '-';
+      const latest = grouped[category]?.[0] ?? '-';
       return { name: `${category} (latest: ${latest})`, value: category };
     });
 
@@ -58,7 +79,7 @@ async function promptForCategory<T extends Record<string, string[]>>(
       ? currentCategory
       : undefined;
 
-  const question: DistinctQuestion<{ category: keyof T }> = {
+  const question: DistinctQuestion<{ category: string }> = {
     name: 'category',
     type: 'select',
     message: `Select release category for ${pkg.name}:`,
@@ -66,10 +87,31 @@ async function promptForCategory<T extends Record<string, string[]>>(
     ...(defaultValue ? { default: defaultValue } : {}),
   };
 
-  const questions: DistinctQuestion<{ category: keyof T }>[] = [question];
+  const questions: DistinctQuestion<{ category: string }>[] = [question];
 
-  const { category } = await inquirer.prompt<{ category: keyof T }>(questions);
+  const { category } = await inquirer.prompt<{ category: string }>(questions);
   return category;
+}
+
+async function promptForBulkChannel(
+  grouped: Partial<Record<ReleaseChannel, string[]>>,
+): Promise<ReleaseChannel> {
+  const choices = (['stable', 'preview'] as const)
+    .filter((channel) => grouped[channel]?.length)
+    .map((channel) => ({
+      name: `${channel} (latest: ${grouped[channel]?.[0]})`,
+      value: channel,
+    }));
+
+  const { channel } = await inquirer.prompt<{ channel: ReleaseChannel }>([
+    {
+      name: 'channel',
+      type: 'select',
+      message: 'Select release channel for all packages:',
+      choices,
+    },
+  ]);
+  return channel;
 }
 
 async function promptForVersion(pkgName: string, versions: string[]): Promise<string> {
@@ -88,6 +130,43 @@ async function promptForVersion(pkgName: string, versions: string[]): Promise<st
   return version;
 }
 
+async function getPackageVersions(pkg: PackageInfo): Promise<string[]> {
+  const versions = await fetchPackageVersions(pkg.name);
+  return pkg.exclude ? versions.filter((version) => !pkg.exclude!(version)) : versions;
+}
+
+async function install(pkg: PackageInfo, version: string, cwd: string): Promise<void> {
+  await installPackage(`${pkg.name}@${version}`, {
+    silent: false,
+    cwd,
+    dev: pkg.dev,
+    additionalArgs: ['-E'],
+  });
+}
+
+async function runBulkPkgFlow(cwd: string, pkgJson: PackageJson): Promise<void> {
+  const installedBulkPackages = getInstalledBulkPackages(pkgJson);
+  const packages = await Promise.all(
+    installedBulkPackages.map(async (pkg) => ({ pkg, versions: await getPackageVersions(pkg) })),
+  );
+  const releases = getCommonMinecraftReleases(packages.map(({ versions }) => versions));
+  if (!releases.length) throw new Error('No common Minecraft releases found.');
+
+  const grouped: Partial<Record<ReleaseChannel, string[]>> = {};
+  for (const release of releases) {
+    (grouped[release.channel] ??= []).push(release.version);
+  }
+
+  const channel = await promptForBulkChannel(grouped);
+  const release = await promptForVersion('all packages', grouped[channel] ?? []);
+
+  for (const { pkg, versions } of packages) {
+    const version = findPackageVersion(versions, release);
+    if (!version) throw new Error(`${pkg.name} does not provide ${release}`);
+    await install(pkg, version, cwd);
+  }
+}
+
 export async function runPkgFlow(): Promise<void> {
   const cwd = process.cwd();
   try {
@@ -99,34 +178,28 @@ export async function runPkgFlow(): Promise<void> {
       return;
     }
 
-    const pkgInfo = PACKAGES.find((p) => p.name === target.name);
-    if (!pkgInfo) throw new Error(`Package info not found for ${target.name}`);
+    if (target === 'all') {
+      await runBulkPkgFlow(cwd, pkgJson);
+      return;
+    }
 
     const currentVersion = getCurrentVersion(pkgJson, target.name);
     const currentCategory = currentVersion
-      ? (pkgInfo.categorize?.(currentVersion) ?? categorizeVersion(currentVersion))
+      ? (target.categorize?.(currentVersion) ?? categorizeVersion(currentVersion))
       : undefined;
 
-    let versions = await fetchPackageVersions(target.name);
-    if (target.exclude) {
-      versions = versions.filter((v) => !target.exclude!(v));
-    }
+    const versions = await getPackageVersions(target);
 
-    const grouped = Object.groupBy(versions, pkgInfo.categorize ?? categorizeVersion);
+    const grouped = Object.groupBy(versions, target.categorize ?? categorizeVersion);
     for (const group of Object.values(grouped)) {
-      group.sort(compareVersion).reverse();
+      group?.sort(compareVersion).reverse();
     }
 
     const category = await promptForCategory(target, grouped, currentCategory);
     const selectedGroup = grouped[category] ?? [];
     const selectedVersion = await promptForVersion(target.name, selectedGroup);
 
-    await installPackage(`${target.name}@${selectedVersion}`, {
-      silent: false,
-      cwd,
-      dev: target.dev,
-      additionalArgs: ['-E'],
-    });
+    await install(target, selectedVersion, cwd);
   } catch (error: any) {
     if (error.name === 'ExitPromptError') {
       console.log('Installation cancelled.');

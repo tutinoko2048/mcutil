@@ -1,11 +1,18 @@
 import semver from 'semver';
 
+export type ReleaseChannel = 'stable' | 'preview';
+
 export interface PackageInfo<C extends string[] = string[]> {
   name: string;
   dev: boolean;
   categories: C;
   categorize?: (version: string) => C[number];
   exclude?: (version: string) => boolean;
+}
+
+export interface MinecraftRelease {
+  version: string;
+  channel: ReleaseChannel;
 }
 
 function definePackage<const C extends string[]>(name: string, info: Omit<PackageInfo<C>, 'name'>) {
@@ -47,6 +54,8 @@ export const PACKAGES = [
   }),
 ];
 
+export const BULK_PACKAGES = PACKAGES.filter((pkg) => pkg.name !== '@minecraft/vanilla-data');
+
 export function categorizeVersion(
   version: string,
 ): 'release' | 'stable-beta' | 'preview-beta' | 'preview-rc' {
@@ -66,6 +75,15 @@ export function categorizeVersion(
 }
 
 function categorizeVanillaDataVersion(version: string): 'stable' | 'preview' {
-  if (!version.includes('preview')) return 'stable';
-  return 'preview';
+  return version.includes('preview') ? 'preview' : 'stable';
+}
+
+export function parseMinecraftRelease(version: string): MinecraftRelease | null {
+  const match = version.match(/(?:^|\.)(\d+\.\d+\.\d+-(stable|preview)(?:\.\d+)?)$/i);
+  if (!match) return null;
+
+  return {
+    version: match[1],
+    channel: match[2].toLowerCase() as ReleaseChannel,
+  };
 }

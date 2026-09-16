@@ -19,8 +19,8 @@ Windowsの `mklink /D` 相当の処理を行うため、即座に実機で確認
 
 `@minecraft/server` などの主要パッケージのバージョン管理を支援します。
 
-- npmレジストリからバージョン一覧を取得し、以下のカテゴリごとに分類およびソートして表示します：
-  - `release`, `stable-beta`, `preview-beta`, `beta`, `rc`, `preview`
+- npmレジストリからバージョン一覧を取得し、`release`, `stable-beta`, `preview-beta`, `preview-rc` などのカテゴリごとに分類およびソートして表示
+- `@minecraft/vanilla-data` を除く全対象パッケージを、`stable` / `preview` ごとに共通するMinecraftバージョンへ一括更新
 - 現在プロジェクトにインストールされているバージョンも表示
 - プロジェクトのパッケージマネージャ（`pnpm`, `npm`, `yarn`, `bun`）を自動検出してインストール
 

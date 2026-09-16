@@ -6,6 +6,7 @@ export default defineConfig({
     outDir: './dist',
     target: 'ES2020',
     sourcemap: true,
+    dts: false,
   },
   fmt: {
     singleQuote: true,
