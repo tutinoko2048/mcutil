@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vite-plus/test';
-import { expandTemplate, resolveProjectPath, type ConflictPolicy } from './index';
+import { expandTemplate, prepareTemplate, resolveProjectPath, type ConflictPolicy } from './index';
 
 it('resolves relative and absolute project folders', () => {
   const cwd = path.join(os.tmpdir(), 'mcutil-cwd');
@@ -94,6 +94,27 @@ it('applies replace, skip, and numbered names to colliding files', async () => {
         ).toBe(policy === 'skip');
       }
     }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('creates a resource pack with only a manifest', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mcutil-rp-test-'));
+  try {
+    const source = path.join(root, 'source');
+    const target = path.join(root, 'target');
+    await prepareTemplate('rp', source);
+    await expandTemplate(source, target, 'My Pack', async () => {
+      throw new Error('Unexpected collision');
+    });
+
+    expect(await fs.readdir(target)).toEqual(['manifest.json']);
+    const manifest = JSON.parse(await fs.readFile(path.join(target, 'manifest.json'), 'utf8'));
+    expect(manifest.header.name).toBe('My Pack');
+    expect(manifest.modules.map((module: { type: string }) => module.type)).toEqual(['resources']);
+    expect(manifest.header.uuid).not.toBe(manifest.modules[0].uuid);
+    expect(manifest.header.uuid).toMatch(/^[0-9a-f-]{36}$/);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

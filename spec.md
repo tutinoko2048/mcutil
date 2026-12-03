@@ -27,7 +27,10 @@
 
 ### `mcutil init` / `mcutil create [folder]`
 
-GitHubの `scriptapi-addon-template` の最新 `main` を `git clone --depth 1` で取得して展開する。`.git` は展開しない。
+テンプレートを展開する。種類は選択するか、`--type <bp|rp|behavior|resource>` で指定する。`behavior` は `bp`、`resource` は `rp` と同じ。
+
+- `bp`: GitHubの `scriptapi-addon-template` の最新 `main` を `git clone --depth 1` で取得して展開する。`.git` は展開しない
+- `rp`: リソースパックの `manifest.json`（`resources` モジュールのみ）だけを作成する
 
 - `init`: 現在のフォルダへ展開
 - `create`: フォルダ名またはパスを入力（引数でも指定可能）。相対パスは現在のフォルダを基準に解決し、絶対パスも使用可能。既存フォルダへも展開可能

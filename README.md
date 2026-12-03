@@ -8,7 +8,12 @@ Minecraft Bedrock Edition（統合版）のアドオン開発を支援するCLI�
 
 ### 🧱 `init` / `create`
 
-[Script APIアドオンのテンプレート](https://github.com/tutinoko2048/scriptapi-addon-template)の最新 `main` を展開します。`git` が必要です。テンプレートの `.git` はコピーせず、`manifest.json` のヘッダーと各モジュールには別々のUUIDを生成します。
+テンプレートを展開します。種類は最初に選ぶか、`--type` で指定します（`behavior` / `resource` も可）。
+
+- `bp`: [Script APIアドオンのテンプレート](https://github.com/tutinoko2048/scriptapi-addon-template)の最新 `main`。`git` が必要です。テンプレートの `.git` はコピーしません。
+- `rp`: リソースパックの `manifest.json` だけを作成します。
+
+どちらも `manifest.json` のヘッダーと各モジュールには別々のUUIDを生成します。
 
 アドオン名を入力すると、`manifest.json` の `header.name` に設定します。初期値は展開先のフォルダ名です。
 
@@ -61,6 +66,9 @@ mcutil init
 mcutil create
 mcutil create my-addon
 mcutil create C:\Projects\my-addon
+
+# 種類を指定して展開（bp・behavior: ビヘイビアパック / rp・resource: リソースパック）
+mcutil create my-addon-rp --type rp
 
 # Pkg機能の直接実行
 mcutil pkg
