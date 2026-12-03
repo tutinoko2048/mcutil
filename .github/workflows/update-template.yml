@@ -1,0 +1,82 @@
+name: Update template deps
+
+# scriptapi-addon-template の依存を自動更新する。
+# - 一般の依存: minor/patch まで (ncu)
+# - @minecraft/*: 正式版 Minecraft 向け beta の共通する最新へ (mcutil pkg --latest stable-beta)
+# 検証 (型チェック・警告なしビルド・manifest の entry 生成) を通ったときだけ main に push する。
+# major の更新は push せず、Job Summary に一覧を出すだけ。
+
+on:
+  schedule:
+    - cron: '0 0 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout template
+        uses: actions/checkout@v6
+        with:
+          repository: tutinoko2048/scriptapi-addon-template
+          token: ${{ secrets.TEMPLATE_TOKEN }}
+
+      # pnpm と Node.js をまとめて入れる。install は後で pnpm update するので不要
+      - name: Set up pnpm and Node.js
+        uses: pnpm/setup@v3
+        with:
+          runtime: node@24
+          install: false
+
+      # テンプレ内の npx は devEngines (pnpm 指定) で拒否されるので pnpm dlx を使う。
+      # ここで packageManager が上がると、以降の pnpm コマンドは pnpm が自動でそのバージョンに切り替わる
+      - name: Upgrade minor/patch
+        run: >-
+          pnpm dlx npm-check-updates@23 -u --target minor --cooldown 3
+          --reject '@minecraft/*' --dep prod,dev,optional,packageManager,devEngines
+
+      # 公開直後のリリースは pnpm の minimumReleaseAge で弾かれることがあるので、失敗しても他の更新は続ける。
+      # インストールは 1 回の pnpm add で行うので、失敗時にパッケージ間でバージョンがずれることはない
+      - name: Update @minecraft/* to the latest stable-beta
+        continue-on-error: true
+        run: pnpm dlx @tutinoko2048/mcutil@latest pkg --latest stable-beta
+
+      # 範囲内の新しい版 (例: ^0.23.7 に対する 0.23.8) は ncu では package.json が変わらないので、lockfile 側を更新する
+      # minimum-release-age (分) を ncu の --cooldown 3 に揃える。間接依存にも効く
+      - name: Update lockfile
+        run: pnpm update --no-frozen-lockfile --config.minimum-release-age=4320
+
+      - name: Detect changes
+        id: diff
+        run: git diff --quiet package.json pnpm-lock.yaml manifest.json || echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Verify
+        if: steps.diff.outputs.changed
+        run: |
+          pnpm exec tsc
+          pnpm exec tsdown --fail-on-warn
+          entry=$(jq -r '.modules[] | select(.type=="script") | .entry' manifest.json)
+          test -s "$entry" || { echo "::error::$entry was not generated"; exit 1; }
+
+      - name: Push
+        if: steps.diff.outputs.changed
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add package.json pnpm-lock.yaml manifest.json
+          git commit -m "deps: update dependencies"
+          git push
+
+      - name: Report remaining (major) updates
+        if: always()
+        run: |
+          {
+            echo '## Remaining updates (not applied)'
+            echo '```'
+            pnpm dlx npm-check-updates@23 --target latest --cooldown 3 \
+              --reject '@minecraft/*' --dep prod,dev,optional,packageManager,devEngines
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
