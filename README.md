@@ -32,6 +32,7 @@ Windowsの `mklink /D` 相当の処理を行うため、即座に実機で確認
 - npmレジストリからバージョン一覧を取得し、`release`, `stable-beta`, `preview-beta`, `preview-rc` などのカテゴリごとに分類およびソートして表示
 - `@minecraft/vanilla-data` を除く全対象パッケージを、`stable` / `preview` ごとに共通するMinecraftバージョンへ一括更新
 - 任意の対象パッケージを複数選択して、共通するMinecraftバージョンへ一括更新（`@minecraft/vanilla-data` は個別更新）
+- `--latest stable-beta` / `--latest preview-beta` を付けると、インストール済みのパッケージを、正式版/プレビュー版Minecraft向けbetaのうち共通する最新バージョンへ対話なしで一括更新（CI向け）
 - インストール成功後、`manifest.json` があれば選択したScript APIモジュールの依存関係も追加・更新。プレリリースは `"beta"`、安定版は `"2.9.0"` のようなバージョン文字列を設定（`@minecraft/vanilla-data` は対象外）
 - 現在プロジェクトにインストールされているバージョンも表示
 - プロジェクトのパッケージマネージャ（`pnpm`, `npm`, `yarn`, `bun`）を自動検出してインストール
@@ -63,6 +64,9 @@ mcutil create C:\Projects\my-addon
 
 # Pkg機能の直接実行
 mcutil pkg
+
+# インストール済みの @minecraft/* を、正式版Minecraft向けbetaの共通する最新バージョンへ対話なしで更新
+mcutil pkg --latest stable-beta
 ```
 
 ## 動作環境

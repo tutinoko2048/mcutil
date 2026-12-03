@@ -53,6 +53,7 @@ GitHubの `scriptapi-addon-template` の最新 `main` を `git clone --depth 1` 
 npm apiからバージョン一覧を取得し、release, stable-beta, preview-beta等で利用可能なバージョンを選択してインストールできるようにする
 `@minecraft/vanilla-data` 以外は、stable, previewごとに全パッケージへ共通するMinecraftバージョンへ一括更新できるようにする
 任意の複数パッケージ選択も可能にし、インストール済みを初期選択する。`@minecraft/vanilla-data` は個別更新のみ
+`--latest <stable-beta|preview-beta>` を指定すると、インストール済みの一括更新対象パッケージを、そのカテゴリ（正式版/プレビュー版Minecraft向けbeta）で共通する最新のMinecraftバージョンへ対話なしで更新する（CI用）。一括更新は1回のインストールで行い、失敗時にパッケージ間でバージョンがずれないようにする
 インストール成功後、manifest.jsonがあれば選択したScript APIモジュールのdependenciesを追加・更新。プレリリースは `"beta"`、安定版はsemver文字列。`@minecraft/vanilla-data` は対象外
 ちゃんとソートして見やすくする
 現在のバージョンもpackage.jsonから取得し、表示する

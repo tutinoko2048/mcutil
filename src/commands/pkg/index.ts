@@ -195,19 +195,36 @@ export async function updateManifestDependency(
   await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
-async function install(pkg: PackageInfo, version: string, cwd: string): Promise<void> {
-  await installPackage(`${pkg.name}@${version}`, {
-    silent: false,
-    cwd,
-    dev: pkg.dev,
-    additionalArgs: ['-E'],
-  });
-  await updateManifestDependency(cwd, pkg, version);
+type InstallEntry = { pkg: PackageInfo; version: string };
+
+// Installs in one package manager call per dependency type, so a failure leaves no partial update.
+async function install(entries: InstallEntry[], cwd: string): Promise<void> {
+  for (const dev of [true, false]) {
+    const specs = entries
+      .filter(({ pkg }) => pkg.dev === dev)
+      .map(({ pkg, version }) => `${pkg.name}@${version}`);
+    if (!specs.length) continue;
+    await installPackage(specs, { silent: false, cwd, dev, additionalArgs: ['-E'] });
+  }
+  for (const { pkg, version } of entries) await updateManifestDependency(cwd, pkg, version);
 }
 
-async function runBulkPkgFlow(cwd: string, selected: PackageInfo[]): Promise<void> {
+export type LatestCategory = 'stable-beta' | 'preview-beta';
+
+/** With `latest`, updates to the newest common release of that category without prompting. */
+async function runBulkPkgFlow(
+  cwd: string,
+  selected: PackageInfo[],
+  latest?: LatestCategory,
+): Promise<void> {
   const packages = await Promise.all(
-    selected.map(async (pkg) => ({ pkg, versions: await getPackageVersions(pkg) })),
+    selected.map(async (pkg) => {
+      const versions = await getPackageVersions(pkg);
+      return {
+        pkg,
+        versions: latest ? versions.filter((v) => categorizeVersion(v) === latest) : versions,
+      };
+    }),
   );
   const releases = getCommonMinecraftReleases(packages.map(({ versions }) => versions));
   if (!releases.length) throw new Error('No common Minecraft releases found.');
@@ -217,20 +234,35 @@ async function runBulkPkgFlow(cwd: string, selected: PackageInfo[]): Promise<voi
     (grouped[release.channel] ??= []).push(release.version);
   }
 
-  const channel = await promptForBulkChannel(grouped);
-  const release = await promptForVersion('all packages', grouped[channel] ?? []);
+  let release: string;
+  if (latest) {
+    const newest = grouped[latest === 'stable-beta' ? 'stable' : 'preview']?.[0];
+    if (!newest) throw new Error(`No common ${latest} Minecraft release found.`);
+    release = newest;
+  } else {
+    const channel = await promptForBulkChannel(grouped);
+    release = await promptForVersion('all packages', grouped[channel] ?? []);
+  }
 
-  for (const { pkg, versions } of packages) {
+  const entries = packages.map(({ pkg, versions }) => {
     const version = findPackageVersion(versions, release);
     if (!version) throw new Error(`${pkg.name} does not provide ${release}`);
-    await install(pkg, version, cwd);
-  }
+    return { pkg, version };
+  });
+  await install(entries, cwd);
 }
 
-export async function runPkgFlow(): Promise<void> {
+export async function runPkgFlow(latest?: LatestCategory): Promise<void> {
   const cwd = process.cwd();
   try {
     const pkgJson = await readPackageJson(cwd);
+
+    if (latest) {
+      const installed = getInstalledBulkPackages(pkgJson);
+      if (!installed.length) throw new Error('No Minecraft packages are installed.');
+      await runBulkPkgFlow(cwd, installed, latest);
+      return;
+    }
 
     const target = await promptForPackage(pkgJson);
     if (!target) {
@@ -264,7 +296,7 @@ export async function runPkgFlow(): Promise<void> {
     const selectedGroup = grouped[category] ?? [];
     const selectedVersion = await promptForVersion(target.name, selectedGroup);
 
-    await install(target, selectedVersion, cwd);
+    await install([{ pkg: target, version: selectedVersion }], cwd);
   } catch (error: any) {
     if (error.name === 'ExitPromptError') {
       console.log('Installation cancelled.');
@@ -279,5 +311,13 @@ export async function runPkgFlow(): Promise<void> {
 export const pkgCommand = define({
   name: 'pkg',
   description: 'Install Minecraft type definition packages',
-  run: () => runPkgFlow(),
+  args: {
+    latest: {
+      type: 'enum',
+      choices: ['stable-beta', 'preview-beta'] as const,
+      description:
+        'Update installed packages to the newest common beta for stable or preview Minecraft without prompts',
+    },
+  },
+  run: (ctx) => runPkgFlow(ctx.values.latest),
 });
