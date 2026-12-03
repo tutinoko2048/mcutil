@@ -28,7 +28,7 @@ jobs:
       - name: Set up pnpm and Node.js
         uses: pnpm/setup@v3
         with:
-          runtime: node@24
+          runtime: node@26
           install: false
 
       # テンプレ内の npx は devEngines (pnpm 指定) で拒否されるので pnpm dlx を使う。
