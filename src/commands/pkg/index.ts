@@ -1,4 +1,4 @@
-import { Command } from 'commander';
+import { define } from 'gunshi';
 import inquirer, { DistinctQuestion } from 'inquirer';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -276,9 +276,8 @@ export async function runPkgFlow(): Promise<void> {
   }
 }
 
-export function registerPkgCommand(program: Command): void {
-  program
-    .command('pkg')
-    .description('Install Minecraft type definition packages')
-    .action(runPkgFlow);
-}
+export const pkgCommand = define({
+  name: 'pkg',
+  description: 'Install Minecraft type definition packages',
+  run: () => runPkgFlow(),
+});

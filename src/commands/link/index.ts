@@ -1,4 +1,4 @@
-import { Command } from 'commander';
+import { define } from 'gunshi';
 import inquirer, { DistinctQuestion } from 'inquirer';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -110,11 +110,8 @@ export async function runLinkFlow(): Promise<void> {
   }
 }
 
-export function registerLinkCommand(program: Command): void {
-  program
-    .command('link')
-    .description(
-      'Link the current folder to the Minecraft Bedrock development_behavior_packs folder',
-    )
-    .action(runLinkFlow);
-}
+export const linkCommand = define({
+  name: 'link',
+  description: 'Link the current folder to the Minecraft Bedrock development_behavior_packs folder',
+  run: () => runLinkFlow(),
+});

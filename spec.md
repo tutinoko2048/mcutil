@@ -7,7 +7,7 @@
 - pnpm
 - https://github.com/SBoudrias/Inquirer.js
 - typescript
-- commander
+- gunshi
 
 ## basic features
 

@@ -197,9 +197,9 @@ importers:
       '@antfu/install-pkg':
         specifier: ^2.1.0
         version: 2.1.0
-      commander:
-        specifier: ^15.1.0
-        version: 15.1.0
+      gunshi:
+        specifier: ^0.37.3
+        version: 0.37.3
       inquirer:
         specifier: ^14.3.1
         version: 14.3.1(@types/node@26.6.11)
@@ -1099,10 +1099,6 @@ packages:
     resolution: {integrity: sha512-ouuZd4/dm2Sw5Gmqy6bGyNNNe1qt9RpmxveLSO7KcgsTnU7RXfsw+/bukWGo1abgBiMAic068rclZsO4IWmmxQ==}
     engines: {node: '>= 12'}
 
-  commander@15.1.0:
-    resolution: {integrity: sha512-cgnQ88TRrWcC7pVq46RzJVRMktu3W2RcbnoidnfBsl1bmDCBwJS/udcIZpKoCrbAYYaCqsz1yZCVIgbIaU3ddQ==}
-    engines: {node: '>=22.12.0'}
-
   convert-source-map@2.0.0:
     resolution: {integrity: sha512-Kvp459HrV2FEJ1CAsi1Ku+MY3kasH19TFykTz2xWmMeq6bk2NU3XXvfJ+Q61m0xktWwt+1HSYf3JZsTms3aRJg==}
 
@@ -1155,6 +1151,10 @@ packages:
     resolution: {integrity: sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==}
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
+
+  gunshi@0.37.3:
+    resolution: {integrity: sha512-uwm23bguqDcleEetknuQnF5okLcgmQPM3iv4aWVHTPDbiSs9shh02F079NCY0mWkrIRjHqNhgmzW6k0FCXhy1g==}
+    engines: {node: '>= 22'}
 
   iconv-lite@0.7.2:
     resolution: {integrity: sha512-im9DjEDQ55s9fL4EYzOAv0yMqmMBSZp6G0VvFyTMPKWxiSBHUj9NW/qqLmXUwXrrM7AvqSlTCfvqRb0cM8yYqw==}
@@ -2032,8 +2032,6 @@ snapshots:
 
   cli-width@4.1.0: {}
 
-  commander@15.1.0: {}
-
   convert-source-map@2.0.0: {}
 
   dequal@2.0.3: {}
@@ -2070,6 +2068,8 @@ snapshots:
 
   fsevents@2.3.3:
     optional: true
+
+  gunshi@0.37.3: {}
 
   iconv-lite@0.7.2:
     dependencies:

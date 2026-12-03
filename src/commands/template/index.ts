@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { Command } from 'commander';
+import { define } from 'gunshi';
 import inquirer from 'inquirer';
 
 const execFileAsync = promisify(execFile);
@@ -194,13 +194,21 @@ export async function runCreateFlow(input?: string): Promise<void> {
   await runTemplateFlow(resolveProjectPath(input, process.cwd()));
 }
 
-export function registerTemplateCommands(program: Command): void {
-  program
-    .command('init')
-    .description('Expand the Script API template in the current folder')
-    .action(runInitFlow);
-  program
-    .command('create [folder]')
-    .description('Create a folder and expand the Script API template')
-    .action(runCreateFlow);
-}
+export const initCommand = define({
+  name: 'init',
+  description: 'Expand the Script API template in the current folder',
+  run: () => runInitFlow(),
+});
+
+export const createCommand = define({
+  name: 'create',
+  description: 'Create a folder and expand the Script API template',
+  args: {
+    folder: {
+      type: 'positional',
+      required: false,
+      description: 'Project folder (relative or absolute path)',
+    },
+  },
+  run: (ctx) => runCreateFlow(ctx.values.folder),
+});
