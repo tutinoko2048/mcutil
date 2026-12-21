@@ -10,8 +10,8 @@ describe('Minecraft package releases', () => {
   it('defaults bulk selection to installed packages and excludes vanilla-data', () => {
     expect(
       getInstalledBulkPackages({
-        devDependencies: { '@minecraft/server': '2.0.0' },
-        dependencies: { '@minecraft/vanilla-data': '1.0.0' },
+        '@minecraft/server': { specifier: '2.0.0', resolved: '2.0.0' },
+        '@minecraft/vanilla-data': { specifier: '1.0.0', resolved: '1.0.0' },
       }).map((pkg) => pkg.name),
     ).toEqual(['@minecraft/server']);
   });

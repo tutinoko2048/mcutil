@@ -3,6 +3,7 @@ import inquirer, { DistinctQuestion } from 'inquirer';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import semver from 'semver';
+import { x } from 'tinyexec';
 import { installPackage } from '@antfu/install-pkg';
 import {
   compareVersion,
@@ -17,35 +18,40 @@ import {
   PACKAGES,
   ReleaseChannel,
 } from './packages';
+import { Dependency, formatDependency, loadProject, Project, Workspace } from './project';
 
-type PackageJson = {
-  dependencies?: Record<string, string>;
-  devDependencies?: Record<string, string>;
-};
+type Dependencies = Project['dependencies'];
 
-async function readPackageJson(cwd: string): Promise<PackageJson> {
-  const pkgPath = path.join(cwd, 'package.json');
-  const raw = await fs.readFile(pkgPath, 'utf8');
-  return JSON.parse(raw) as PackageJson;
+export function getInstalledBulkPackages(dependencies: Dependencies): PackageInfo[] {
+  return BULK_PACKAGES.filter((pkg) => dependencies[pkg.name]);
 }
 
-function getCurrentVersion(pkgJson: PackageJson, name: string): string | null {
-  return pkgJson.dependencies?.[name] ?? pkgJson.devDependencies?.[name] ?? null;
-}
-
-export function getInstalledBulkPackages(pkgJson: PackageJson): PackageInfo[] {
-  return BULK_PACKAGES.filter((pkg) => getCurrentVersion(pkgJson, pkg.name) !== null);
+/** Category of the current version, or undefined when it cannot be told (e.g. not in catalog). */
+export function getCurrentCategory(
+  pkg: PackageInfo,
+  dep: Dependency | undefined,
+): string | undefined {
+  const specifier = dep?.resolved;
+  if (!specifier) return undefined;
+  const version =
+    semver.valid(specifier) ??
+    (semver.validRange(specifier) ? semver.minVersion(specifier)?.version : undefined);
+  if (!version) return undefined;
+  try {
+    return (pkg.categorize ?? categorizeVersion)(version);
+  } catch {
+    return undefined;
+  }
 }
 
 async function promptForPackage(
-  pkgJson: PackageJson,
+  dependencies: Dependencies,
 ): Promise<PackageInfo | 'all' | 'multiple' | null> {
-  const installedBulkPackages = getInstalledBulkPackages(pkgJson);
-  const choices = PACKAGES.map((pkg) => {
-    const current = getCurrentVersion(pkgJson, pkg.name);
-    const label = current ? `${pkg.name} (current: ${current})` : `${pkg.name} (current: -)`;
-    return { name: label, value: pkg };
-  });
+  const installedBulkPackages = getInstalledBulkPackages(dependencies);
+  const choices = PACKAGES.map((pkg) => ({
+    name: `${pkg.name} (current: ${formatDependency(dependencies[pkg.name])})`,
+    value: pkg,
+  }));
 
   const questions: DistinctQuestion<{ target: PackageInfo | 'all' | 'multiple' }>[] = [
     {
@@ -66,16 +72,16 @@ async function promptForPackage(
   return target ?? null;
 }
 
-async function promptForBulkPackages(pkgJson: PackageJson): Promise<PackageInfo[]> {
+async function promptForBulkPackages(dependencies: Dependencies): Promise<PackageInfo[]> {
   const { selected } = await inquirer.prompt<{ selected: PackageInfo[] }>([
     {
       name: 'selected',
       type: 'checkbox',
       message: 'Select packages to update:',
       choices: BULK_PACKAGES.map((pkg) => ({
-        name: `${pkg.name} (current: ${getCurrentVersion(pkgJson, pkg.name) ?? '-'})`,
+        name: `${pkg.name} (current: ${formatDependency(dependencies[pkg.name])})`,
         value: pkg,
-        checked: getCurrentVersion(pkgJson, pkg.name) !== null,
+        checked: dependencies[pkg.name] !== undefined,
       })),
       validate: (value: PackageInfo[]) => value.length > 0 || 'Select at least one package.',
     },
@@ -197,11 +203,54 @@ export async function updateManifestDependency(
 
 type InstallEntry = { pkg: PackageInfo; version: string };
 
-// Installs in one package manager call per dependency type, so a failure leaves no partial update.
-async function install(entries: InstallEntry[], cwd: string): Promise<void> {
+/**
+ * Writes the versions into the catalogs of pnpm-workspace.yaml, keeping comments and anchors.
+ * Returns whether the file content changed.
+ */
+export function applyCatalogVersions(
+  workspace: Workspace,
+  dependencies: Dependencies,
+  entries: InstallEntry[],
+): boolean {
+  for (const { pkg, version } of entries) {
+    workspace.yaml.setPackage(dependencies[pkg.name]!.catalog!, pkg.name, version);
+  }
+  return workspace.yaml.hasChanged();
+}
+
+// Catalog entries are written to pnpm-workspace.yaml first and installed with one `pnpm install`.
+// Like `pnpm add`, the change is kept when installing fails: pnpm may have already updated the
+// lockfile and node_modules by then.
+async function installCatalogEntries(
+  entries: InstallEntry[],
+  { dependencies, workspace }: Project,
+): Promise<void> {
+  if (!workspace) throw new Error('pnpm-workspace.yaml was not loaded.');
+  if (!applyCatalogVersions(workspace, dependencies, entries)) return;
+
+  await fs.writeFile(workspace.path, workspace.yaml.toString());
+  console.log(`Updated catalogs in ${workspace.path}:`);
+  for (const { pkg, version } of entries) {
+    console.log(`  ${pkg.name}@${version} (${dependencies[pkg.name]!.specifier})`);
+  }
+  console.log('Other workspace packages using these catalog entries are updated as well.');
+
+  await x('pnpm', ['install'], {
+    nodeOptions: { cwd: path.dirname(workspace.path), stdio: 'inherit' },
+    throwOnError: true,
+  });
+}
+
+// Installs catalog entries with one `pnpm install`, and the rest in one package manager call per
+// dependency type, so packages are not left at mismatched versions.
+async function install(entries: InstallEntry[], project: Project): Promise<void> {
+  const { cwd, dependencies } = project;
+  const catalogEntries = entries.filter(({ pkg }) => dependencies[pkg.name]?.catalog);
+  if (catalogEntries.length) await installCatalogEntries(catalogEntries, project);
+
   for (const dev of [true, false]) {
     const specs = entries
-      .filter(({ pkg }) => pkg.dev === dev)
+      .filter(({ pkg }) => pkg.dev === dev && !dependencies[pkg.name]?.catalog)
       .map(({ pkg, version }) => `${pkg.name}@${version}`);
     if (!specs.length) continue;
     await installPackage(specs, { silent: false, cwd, dev, additionalArgs: ['-E'] });
@@ -213,7 +262,7 @@ export type LatestCategory = 'stable-beta' | 'preview-beta';
 
 /** With `latest`, updates to the newest common release of that category without prompting. */
 async function runBulkPkgFlow(
-  cwd: string,
+  project: Project,
   selected: PackageInfo[],
   latest?: LatestCategory,
 ): Promise<void> {
@@ -249,41 +298,39 @@ async function runBulkPkgFlow(
     if (!version) throw new Error(`${pkg.name} does not provide ${release}`);
     return { pkg, version };
   });
-  await install(entries, cwd);
+  await install(entries, project);
 }
 
 export async function runPkgFlow(latest?: LatestCategory): Promise<void> {
   const cwd = process.cwd();
   try {
-    const pkgJson = await readPackageJson(cwd);
+    const project = await loadProject(cwd);
+    const { dependencies } = project;
 
     if (latest) {
-      const installed = getInstalledBulkPackages(pkgJson);
+      const installed = getInstalledBulkPackages(dependencies);
       if (!installed.length) throw new Error('No Minecraft packages are installed.');
-      await runBulkPkgFlow(cwd, installed, latest);
+      await runBulkPkgFlow(project, installed, latest);
       return;
     }
 
-    const target = await promptForPackage(pkgJson);
+    const target = await promptForPackage(dependencies);
     if (!target) {
       console.log('No package selected.');
       return;
     }
 
     if (target === 'all') {
-      await runBulkPkgFlow(cwd, getInstalledBulkPackages(pkgJson));
+      await runBulkPkgFlow(project, getInstalledBulkPackages(dependencies));
       return;
     }
 
     if (target === 'multiple') {
-      await runBulkPkgFlow(cwd, await promptForBulkPackages(pkgJson));
+      await runBulkPkgFlow(project, await promptForBulkPackages(dependencies));
       return;
     }
 
-    const currentVersion = getCurrentVersion(pkgJson, target.name);
-    const currentCategory = currentVersion
-      ? (target.categorize?.(currentVersion) ?? categorizeVersion(currentVersion))
-      : undefined;
+    const currentCategory = getCurrentCategory(target, dependencies[target.name]);
 
     const versions = await getPackageVersions(target);
 
@@ -296,7 +343,7 @@ export async function runPkgFlow(latest?: LatestCategory): Promise<void> {
     const selectedGroup = grouped[category] ?? [];
     const selectedVersion = await promptForVersion(target.name, selectedGroup);
 
-    await install([{ pkg: target, version: selectedVersion }], cwd);
+    await install([{ pkg: target, version: selectedVersion }], project);
   } catch (error: any) {
     if (error.name === 'ExitPromptError') {
       console.log('Installation cancelled.');
