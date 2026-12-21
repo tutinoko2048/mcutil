@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import semver from 'semver';
 import { x } from 'tinyexec';
-import { installPackage } from '@antfu/install-pkg';
+import { detectPackageManager, installPackage } from '@antfu/install-pkg';
 import {
   compareVersion,
   fetchPackageVersions,
@@ -162,19 +162,46 @@ async function getPackageVersions(pkg: PackageInfo): Promise<string[]> {
   return pkg.exclude ? versions.filter((version) => !pkg.exclude!(version)) : versions;
 }
 
-export async function updateManifestDependency(
-  cwd: string,
-  pkg: PackageInfo,
-  version: string,
-): Promise<void> {
-  if (pkg.name === '@minecraft/vanilla-data') return;
+type InstallEntry = { pkg: PackageInfo; version: string };
 
-  const manifestPath = path.join(cwd, 'manifest.json');
+/**
+ * Resolves `--manifest`, which may name the file or its folder; a given path must exist.
+ * Without it, manifest.json in the current folder is used if there is one.
+ */
+export async function resolveManifest(cwd: string, option?: string): Promise<string> {
+  if (option === undefined) return path.join(cwd, 'manifest.json');
+
+  let manifestPath = path.resolve(cwd, option);
+  try {
+    if ((await fs.stat(manifestPath)).isDirectory()) {
+      manifestPath = path.join(manifestPath, 'manifest.json');
+      await fs.access(manifestPath);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new Error(`Manifest not found: ${manifestPath}`);
+    }
+    throw error;
+  }
+  return manifestPath;
+}
+
+/**
+ * Sets the Script API modules in manifest.json dependencies. Returns `skipped` when there is no
+ * module to set (vanilla-data is not one) and `not-found` when the file does not exist.
+ */
+export async function updateManifestDependencies(
+  manifestPath: string,
+  entries: InstallEntry[],
+): Promise<'updated' | 'skipped' | 'not-found'> {
+  const modules = entries.filter(({ pkg }) => pkg.name !== '@minecraft/vanilla-data');
+  if (!modules.length) return 'skipped';
+
   let raw: string;
   try {
     raw = await fs.readFile(manifestPath, 'utf8');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'not-found';
     throw error;
   }
 
@@ -188,20 +215,33 @@ export async function updateManifestDependency(
     throw new Error(`Invalid manifest dependencies: ${manifestPath}`);
   }
 
-  const parsed = semver.parse(version);
-  if (!parsed) throw new Error(`Invalid package version: ${version}`);
-  const manifestVersion = parsed.prerelease.length ? 'beta' : parsed.version;
   const dependencies = (manifest.dependencies ??= []);
-  const existing = dependencies.filter((dependency) => dependency?.module_name === pkg.name);
-  if (existing.length) {
-    for (const dependency of existing) dependency.version = manifestVersion;
-  } else {
-    dependencies.push({ module_name: pkg.name, version: manifestVersion });
+  for (const { pkg, version } of modules) {
+    const parsed = semver.parse(version);
+    if (!parsed) throw new Error(`Invalid package version: ${version}`);
+    const manifestVersion = parsed.prerelease.length ? 'beta' : parsed.version;
+    const existing = dependencies.filter((dependency) => dependency?.module_name === pkg.name);
+    if (existing.length) {
+      for (const dependency of existing) dependency.version = manifestVersion;
+    } else {
+      dependencies.push({ module_name: pkg.name, version: manifestVersion });
+    }
   }
   await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  return 'updated';
 }
 
-type InstallEntry = { pkg: PackageInfo; version: string };
+async function updateManifest(manifestPath: string, entries: InstallEntry[]): Promise<void> {
+  const result = await updateManifestDependencies(manifestPath, entries);
+  if (result === 'updated') {
+    console.log(`Updated dependencies in ${manifestPath}`);
+  } else if (result === 'not-found') {
+    console.log(
+      `${manifestPath} was not found, so its dependencies were not updated. ` +
+        'Use --manifest <path> to point to the manifest.json of your behavior pack.',
+    );
+  }
+}
 
 type YamlWorkspace = Extract<Workspace, { type: 'pnpm' | 'yarn' }>;
 
@@ -250,9 +290,22 @@ async function installYamlCatalogEntries(
   });
 }
 
+// The peerDependencies of some beta packages leave out the beta @minecraft/server they are
+// released with (server-ui and server-gametest list it). pnpm only warns; npm stops with ERESOLVE.
+const NPM_PEER_HINT = `
+If npm stopped with ERESOLVE over the peer dependency on @minecraft/server:
+  Some beta packages, such as @minecraft/server-net and @minecraft/server-admin, do not accept
+  a beta @minecraft/server in their peerDependencies, and npm refuses to install them together.
+  To install anyway, add "legacy-peer-deps=true" to .npmrc, or use pnpm, which only warns.
+`;
+
 // Catalog entries in YAML are installed with one `install`. The rest go through `installPackage`
 // in one call per group and dependency type, so packages are not left at mismatched versions.
-async function install(entries: InstallEntry[], project: Project): Promise<void> {
+async function install(
+  entries: InstallEntry[],
+  project: Project,
+  manifestPath: string,
+): Promise<void> {
   const { cwd, dependencies, workspace } = project;
   const isCatalog = ({ pkg }: InstallEntry) => dependencies[pkg.name]?.catalog !== undefined;
   const catalogEntries = entries.filter(isCatalog);
@@ -272,23 +325,69 @@ async function install(entries: InstallEntry[], project: Project): Promise<void>
     }
   }
 
-  for (const { entries: groupEntries, additionalArgs } of groups) {
-    for (const dev of [true, false]) {
-      const specs = groupEntries
-        .filter(({ pkg }) => pkg.dev === dev)
-        .map(({ pkg, version }) => `${pkg.name}@${version}`);
-      if (!specs.length) continue;
-      await installPackage(specs, { silent: false, cwd, dev, additionalArgs });
+  try {
+    for (const { entries: groupEntries, additionalArgs } of groups) {
+      for (const dev of [true, false]) {
+        const specs = groupEntries
+          .filter(({ pkg }) => pkg.dev === dev)
+          .map(({ pkg, version }) => `${pkg.name}@${version}`);
+        if (!specs.length) continue;
+        await installPackage(specs, { silent: false, cwd, dev, additionalArgs });
+      }
     }
+  } catch (error) {
+    // installPackage falls back to npm when it detects no package manager.
+    const agent = ((await detectPackageManager(cwd)) ?? 'npm').split('@')[0];
+    if (agent === 'npm') console.error(NPM_PEER_HINT);
+    throw error;
   }
-  for (const { pkg, version } of entries) await updateManifestDependency(cwd, pkg, version);
+  await updateManifest(manifestPath, entries);
 }
 
 export type LatestCategory = 'stable-beta' | 'preview-beta';
 
+/**
+ * Picks the installed packages named by `patterns`: package names, or globs with `*` such as
+ * `@minecraft/server-*`. Each pattern has to match at least one of them.
+ */
+export function selectPackages(installed: PackageInfo[], patterns: string[]): PackageInfo[] {
+  const selected = new Set<PackageInfo>();
+  for (const pattern of patterns) {
+    const regex = new RegExp(`^${pattern.split('*').map(RegExp.escape).join('.*')}$`);
+    const matched = installed.filter((pkg) => regex.test(pkg.name));
+    if (!matched.length) {
+      const note = regex.test('@minecraft/vanilla-data')
+        ? ' @minecraft/vanilla-data can be updated only on its own, without arguments.'
+        : '';
+      throw new Error(`No installed Minecraft package matches ${pattern}.${note}`);
+    }
+    for (const pkg of matched) selected.add(pkg);
+  }
+  return installed.filter((pkg) => selected.has(pkg));
+}
+
+/**
+ * Splits packages into those on a prerelease (beta, preview or rc) and the rest, so that
+ * `--latest` without package names leaves packages on a release, or of unknown version, alone.
+ */
+export function splitByCurrentCategory(
+  packages: PackageInfo[],
+  dependencies: Dependencies,
+): { prerelease: PackageInfo[]; skipped: { pkg: PackageInfo; category?: string }[] } {
+  const prerelease: PackageInfo[] = [];
+  const skipped: { pkg: PackageInfo; category?: string }[] = [];
+  for (const pkg of packages) {
+    const category = getCurrentCategory(pkg, dependencies[pkg.name]);
+    if (category && category !== 'release') prerelease.push(pkg);
+    else skipped.push({ pkg, category });
+  }
+  return { prerelease, skipped };
+}
+
 /** With `latest`, updates to the newest common release of that category without prompting. */
 async function runBulkPkgFlow(
   project: Project,
+  manifestPath: string,
   selected: PackageInfo[],
   latest?: LatestCategory,
 ): Promise<void> {
@@ -324,19 +423,52 @@ async function runBulkPkgFlow(
     if (!version) throw new Error(`${pkg.name} does not provide ${release}`);
     return { pkg, version };
   });
-  await install(entries, project);
+  await install(entries, project, manifestPath);
 }
 
-export async function runPkgFlow(latest?: LatestCategory): Promise<void> {
+export interface PkgOptions {
+  latest?: LatestCategory;
+  /** Installed packages to update: names or `*` globs. */
+  packages?: string[];
+  /** Path to manifest.json or the folder that has it. */
+  manifest?: string;
+}
+
+export async function runPkgFlow({
+  latest,
+  packages = [],
+  manifest,
+}: PkgOptions = {}): Promise<void> {
   const cwd = process.cwd();
   try {
     const project = await loadProject(cwd);
+    const manifestPath = await resolveManifest(cwd, manifest);
     const { dependencies } = project;
+
+    // Named packages are updated whatever version they are on now.
+    if (packages.length) {
+      const selected = selectPackages(getInstalledBulkPackages(dependencies), packages);
+      await runBulkPkgFlow(project, manifestPath, selected, latest);
+      return;
+    }
 
     if (latest) {
       const installed = getInstalledBulkPackages(dependencies);
       if (!installed.length) throw new Error('No Minecraft packages are installed.');
-      await runBulkPkgFlow(project, installed, latest);
+      const { prerelease, skipped } = splitByCurrentCategory(installed, dependencies);
+      for (const { pkg, category } of skipped) {
+        const reason = category ? 'is on a release' : 'has a version that cannot be read';
+        console.log(
+          `Skipping ${pkg.name} (current: ${formatDependency(dependencies[pkg.name])}): it ${reason}. ` +
+            `Name it to update it anyway: mcutil pkg --latest ${latest} ${pkg.name}`,
+        );
+      }
+      if (!prerelease.length) {
+        throw new Error(
+          'No installed Minecraft package is on a beta. Name the packages to update.',
+        );
+      }
+      await runBulkPkgFlow(project, manifestPath, prerelease, latest);
       return;
     }
 
@@ -347,12 +479,12 @@ export async function runPkgFlow(latest?: LatestCategory): Promise<void> {
     }
 
     if (target === 'all') {
-      await runBulkPkgFlow(project, getInstalledBulkPackages(dependencies));
+      await runBulkPkgFlow(project, manifestPath, getInstalledBulkPackages(dependencies));
       return;
     }
 
     if (target === 'multiple') {
-      await runBulkPkgFlow(project, await promptForBulkPackages(dependencies));
+      await runBulkPkgFlow(project, manifestPath, await promptForBulkPackages(dependencies));
       return;
     }
 
@@ -369,7 +501,7 @@ export async function runPkgFlow(latest?: LatestCategory): Promise<void> {
     const selectedGroup = grouped[category] ?? [];
     const selectedVersion = await promptForVersion(target.name, selectedGroup);
 
-    await install([{ pkg: target, version: selectedVersion }], project);
+    await install([{ pkg: target, version: selectedVersion }], project, manifestPath);
   } catch (error: any) {
     if (error.name === 'ExitPromptError') {
       console.log('Installation cancelled.');
@@ -385,12 +517,28 @@ export const pkgCommand = define({
   name: 'pkg',
   description: 'Install Minecraft type definition packages',
   args: {
+    packages: {
+      type: 'positional',
+      multiple: true,
+      required: false,
+      description:
+        'Installed packages to update together, by name or glob (e.g. "@minecraft/*"), whatever version they are on now',
+    },
     latest: {
       type: 'enum',
       choices: ['stable-beta', 'preview-beta'] as const,
       description:
-        'Update installed packages to the newest common beta for stable or preview Minecraft without prompts',
+        'Update to the newest common beta for stable or preview Minecraft without prompts. Without package names, only packages on a beta are updated',
+    },
+    manifest: {
+      type: 'string',
+      description: 'Path to manifest.json, or its folder, to update (default: ./manifest.json)',
     },
   },
-  run: (ctx) => runPkgFlow(ctx.values.latest),
+  run: (ctx) =>
+    runPkgFlow({
+      latest: ctx.values.latest,
+      packages: ctx.values.packages,
+      manifest: ctx.values.manifest,
+    }),
 });
