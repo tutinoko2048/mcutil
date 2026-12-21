@@ -9,7 +9,8 @@ import {
   resolveManifest,
   selectPackages,
   splitByCurrentCategory,
-  updateManifestDependencies,
+  readManifest,
+  setManifestDependencies,
 } from './index';
 
 const pkgByName = (name: string) => PACKAGES.find((pkg) => pkg.name === name)!;
@@ -93,18 +94,20 @@ describe('manifest location', () => {
     }
   });
 
-  it('reports a missing manifest and skips when only vanilla-data changes', async () => {
+  it('reads a manifest with comments, and stops on a broken one or a missing file', async () => {
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'mcutil-pkg-test-'));
     try {
       const manifestPath = path.join(cwd, 'manifest.json');
-      expect(
-        await updateManifestDependencies(manifestPath, [{ pkg: PACKAGES[0], version: '2.9.0' }]),
-      ).toBe('not-found');
-      expect(
-        await updateManifestDependencies(manifestPath, [
-          { pkg: pkgByName('@minecraft/vanilla-data'), version: '1.0.0' },
-        ]),
-      ).toBe('skipped');
+      expect(await readManifest(manifestPath)).toBeUndefined();
+
+      const text = '{\n  // comment\n  "dependencies": [],\n}\n';
+      await fs.writeFile(manifestPath, text);
+      expect(await readManifest(manifestPath)).toBe(text);
+
+      await fs.writeFile(manifestPath, '{\n  "dependencies": [\n    { "version" "beta" }\n  ]\n}');
+      await expect(readManifest(manifestPath)).rejects.toThrow('ColonExpected at line 3');
+      await fs.writeFile(manifestPath, '{ "dependencies": {} }');
+      await expect(readManifest(manifestPath)).rejects.toThrow('Invalid manifest dependencies');
     } finally {
       await fs.rm(cwd, { recursive: true, force: true });
     }
@@ -121,34 +124,65 @@ describe('Minecraft package releases', () => {
     ).toEqual(['@minecraft/server']);
   });
 
-  it('maps selected package versions into manifest dependencies', async () => {
-    const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'mcutil-pkg-test-'));
-    try {
-      const manifestPath = path.join(cwd, 'manifest.json');
-      await fs.writeFile(
-        manifestPath,
-        JSON.stringify({
-          dependencies: [
-            { module_name: '@minecraft/server', version: 'beta' },
-            { uuid: 'pack-id', version: [1, 0, 0] },
-          ],
-        }),
-      );
-      const result = await updateManifestDependencies(manifestPath, [
-        { pkg: PACKAGES[0], version: '2.9.0' },
-        { pkg: PACKAGES[1], version: '2.11.0-beta.1.26.50-preview.27' },
-        { pkg: PACKAGES[5], version: '1.0.0-preview' },
-      ]);
-      expect(result).toBe('updated');
-      expect(JSON.parse(await fs.readFile(manifestPath, 'utf8')).dependencies).toEqual([
-        { module_name: '@minecraft/server', version: '2.9.0' },
-        { uuid: 'pack-id', version: [1, 0, 0] },
-        { module_name: '@minecraft/server-ui', version: 'beta' },
-      ]);
-    } finally {
-      await fs.rm(cwd, { recursive: true, force: true });
-    }
+  it('changes only the module versions in manifest.json and keeps the rest as written', () => {
+    const text = [
+      '{',
+      '  // pack header',
+      '  "header": { "version": [1, 0, 0] },',
+      '  "dependencies": [',
+      '    { "module_name": "@minecraft/server", "version": "beta" },',
+      '    { "uuid": "pack-id", "version": [1, 0, 0] }',
+      '  ]',
+      '}',
+      '',
+    ].join('\r\n');
+    const updated = setManifestDependencies(text, [
+      { pkg: PACKAGES[0], version: '2.9.0' },
+      { pkg: PACKAGES[1], version: '2.11.0-beta.1.26.50-preview.27' },
+      { pkg: pkgByName('@minecraft/vanilla-data'), version: '1.0.0-preview' },
+    ]);
+    expect(updated).toBe(
+      [
+        '{',
+        '  // pack header',
+        '  "header": { "version": [1, 0, 0] },',
+        '  "dependencies": [',
+        '    { "module_name": "@minecraft/server", "version": "2.9.0" },',
+        '    { "uuid": "pack-id", "version": [1, 0, 0] },',
+        '    {',
+        '      "module_name": "@minecraft/server-ui",',
+        '      "version": "beta"',
+        '    }',
+        '  ]',
+        '}',
+        '',
+      ].join('\r\n'),
+    );
   });
+
+  it('adds a module to an empty, one-line or trailing-comma dependency list', () => {
+    const add = (text: string) =>
+      setManifestDependencies(text, [{ pkg: PACKAGES[0], version: '2.9.0' }]);
+    expect(add('{\n  "dependencies": []\n}\n')).toBe(
+      '{\n  "dependencies": [\n    {\n      "module_name": "@minecraft/server",\n      "version": "2.9.0"\n    }\n  ]\n}\n',
+    );
+    expect(add('{ "dependencies": [{ "uuid": "a" }] }')).toBe(
+      '{ "dependencies": [{ "uuid": "a" }, {"module_name":"@minecraft/server","version":"2.9.0"}] }',
+    );
+    expect(add('{\n  "dependencies": [\n    { "uuid": "a" },\n  ],\n}\n')).toBe(
+      '{\n  "dependencies": [\n    { "uuid": "a" },\n    {\n      "module_name": "@minecraft/server",\n      "version": "2.9.0"\n    },\n  ],\n}\n',
+    );
+  });
+
+  it('adds dependencies with the indentation of the file when there are none', () => {
+    const updated = setManifestDependencies('{\n\t"format_version": 2\n}\n', [
+      { pkg: PACKAGES[0], version: '2.9.0' },
+    ]);
+    expect(updated).toBe(
+      '{\n\t"format_version": 2,\n\t"dependencies": [\n\t\t{\n\t\t\t"module_name": "@minecraft/server",\n\t\t\t"version": "2.9.0"\n\t\t}\n\t]\n}\n',
+    );
+  });
+
   it('parses stable and preview suffixes', () => {
     expect(parseMinecraftRelease('2.10.0-beta.1.26.44-stable')).toEqual({
       version: '1.26.44-stable',

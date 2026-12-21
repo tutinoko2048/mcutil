@@ -6,6 +6,16 @@ import semver from 'semver';
 import { x } from 'tinyexec';
 import { detectPackageManager, installPackage } from '@antfu/install-pkg';
 import {
+  applyEdits,
+  findNodeAtLocation,
+  modify,
+  Node,
+  parse as parseJsonc,
+  ParseError,
+  parseTree,
+  printParseErrorCode,
+} from 'jsonc-parser';
+import {
   compareVersion,
   fetchPackageVersions,
   findPackageVersion,
@@ -186,61 +196,156 @@ export async function resolveManifest(cwd: string, option?: string): Promise<str
   return manifestPath;
 }
 
-/**
- * Sets the Script API modules in manifest.json dependencies. Returns `skipped` when there is no
- * module to set (vanilla-data is not one) and `not-found` when the file does not exist.
- */
-export async function updateManifestDependencies(
-  manifestPath: string,
-  entries: InstallEntry[],
-): Promise<'updated' | 'skipped' | 'not-found'> {
-  const modules = entries.filter(({ pkg }) => pkg.name !== '@minecraft/vanilla-data');
-  if (!modules.length) return 'skipped';
+const isScriptModule = ({ pkg }: InstallEntry) => pkg.name !== '@minecraft/vanilla-data';
 
-  let raw: string;
-  try {
-    raw = await fs.readFile(manifestPath, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'not-found';
-    throw error;
+type ManifestDependency = { module_name?: unknown };
+
+/** Parses manifest.json, which may have comments, and returns its dependencies. */
+function parseManifestDependencies(text: string, manifestPath: string): ManifestDependency[] {
+  const errors: ParseError[] = [];
+  const manifest = parseJsonc(text, errors, { allowTrailingComma: true });
+  if (errors.length) {
+    const { error, offset } = errors[0];
+    const line = text.slice(0, offset).split('\n').length;
+    throw new Error(
+      `Invalid manifest: ${manifestPath} (${printParseErrorCode(error)} at line ${line})`,
+    );
   }
-
-  const manifest = JSON.parse(raw) as {
-    dependencies?: { module_name?: string; version?: string | number[] }[];
-  };
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
     throw new Error(`Invalid manifest: ${manifestPath}`);
   }
-  if (manifest.dependencies !== undefined && !Array.isArray(manifest.dependencies)) {
+  const { dependencies } = manifest as { dependencies?: unknown };
+  if (dependencies !== undefined && !Array.isArray(dependencies)) {
     throw new Error(`Invalid manifest dependencies: ${manifestPath}`);
   }
+  return (dependencies ?? []) as ManifestDependency[];
+}
 
-  const dependencies = (manifest.dependencies ??= []);
-  for (const { pkg, version } of modules) {
+/**
+ * Reads and checks manifest.json before installing, so that a broken one stops the update before
+ * anything changes. Returns undefined when the file does not exist.
+ */
+export async function readManifest(manifestPath: string): Promise<string | undefined> {
+  let text: string;
+  try {
+    text = await fs.readFile(manifestPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+  parseManifestDependencies(text, manifestPath);
+  return text;
+}
+
+/** Indentation unit and line ending of the file, used for the entries that are added. */
+type Layout = { unit: string; eol: string };
+
+function detectLayout(text: string): Layout {
+  return {
+    unit: text.match(/^([ \t]+)\S/m)?.[1] ?? '  ',
+    eol: text.includes('\r\n') ? '\r\n' : '\n',
+  };
+}
+
+/** Leading whitespace of the line that has `offset`. */
+function lineIndent(text: string, offset: number): string {
+  const lineStart = text.lastIndexOf('\n', offset - 1) + 1;
+  return text.slice(lineStart).match(/^[ \t]*/)![0];
+}
+
+/** Whitespace before `offset` on its line, or undefined when something else comes first. */
+function indentBefore(text: string, offset: number): string | undefined {
+  const before = text.slice(text.lastIndexOf('\n', offset - 1) + 1, offset);
+  return /^[ \t]*$/.test(before) ? before : undefined;
+}
+
+/**
+ * Appends an array item or object property to `container`, laid out like the members already in
+ * it. jsonc-parser's `modify` can insert one too, but it reformats the line before the insertion,
+ * so a one-line member such as `"version": [1, 0, 0]` would be spread over several lines.
+ */
+function appendMember(
+  text: string,
+  container: Node,
+  member: (format: (value: unknown) => string) => string,
+  { unit, eol }: Layout,
+): string {
+  const formatAt = (indent: string) => (value: unknown) =>
+    JSON.stringify(value, null, unit).replaceAll('\n', eol + indent);
+
+  const last = container.children?.at(-1);
+  if (last) {
+    const end = last.offset + last.length;
+    const indent = indentBefore(text, last.offset);
+    // Members written on one line, such as `[{ ... }]`, get the new one on that line too.
+    const added =
+      indent === undefined
+        ? ` ${member((value) => JSON.stringify(value))}`
+        : `${eol}${indent}${member(formatAt(indent))}`;
+    return `${text.slice(0, end)},${added}${text.slice(end)}`;
+  }
+
+  const outer = lineIndent(text, container.offset);
+  const inner = `${eol}${outer}${unit}${member(formatAt(outer + unit))}${eol}${outer}`;
+  const close = container.offset + container.length - 1;
+  return text.slice(0, container.offset + 1) + inner + text.slice(close);
+}
+
+/**
+ * Sets the Script API modules in the dependencies of manifest.json, changing only those values
+ * and keeping the rest of the text, comments and formatting included. Prereleases become `"beta"`.
+ */
+export function setManifestDependencies(
+  text: string,
+  entries: InstallEntry[],
+  manifestPath = 'manifest.json',
+): string {
+  const layout = detectLayout(text);
+  for (const { pkg, version } of entries.filter(isScriptModule)) {
     const parsed = semver.parse(version);
     if (!parsed) throw new Error(`Invalid package version: ${version}`);
     const manifestVersion = parsed.prerelease.length ? 'beta' : parsed.version;
-    const existing = dependencies.filter((dependency) => dependency?.module_name === pkg.name);
-    if (existing.length) {
-      for (const dependency of existing) dependency.version = manifestVersion;
-    } else {
-      dependencies.push({ module_name: pkg.name, version: manifestVersion });
+
+    const dependencies = parseManifestDependencies(text, manifestPath);
+    const indexes = dependencies.flatMap((dependency, index) =>
+      dependency?.module_name === pkg.name ? [index] : [],
+    );
+    if (indexes.length) {
+      const edits = indexes.flatMap((index) =>
+        modify(text, ['dependencies', index, 'version'], manifestVersion, {}),
+      );
+      text = applyEdits(text, edits);
+      continue;
     }
+
+    const dependency = { module_name: pkg.name, version: manifestVersion };
+    const root = parseTree(text, [], { allowTrailingComma: true })!;
+    const array = findNodeAtLocation(root, ['dependencies']);
+    text = array
+      ? appendMember(text, array, (format) => format(dependency), layout)
+      : appendMember(text, root, (format) => `"dependencies": ${format([dependency])}`, layout);
   }
-  await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
-  return 'updated';
+  return text;
 }
 
-async function updateManifest(manifestPath: string, entries: InstallEntry[]): Promise<void> {
-  const result = await updateManifestDependencies(manifestPath, entries);
-  if (result === 'updated') {
-    console.log(`Updated dependencies in ${manifestPath}`);
-  } else if (result === 'not-found') {
+/** Writes the modules into manifest.json read by `readManifest`, or says it was not found. */
+async function updateManifest(
+  manifestPath: string,
+  text: string | undefined,
+  entries: InstallEntry[],
+): Promise<void> {
+  if (!entries.some(isScriptModule)) return;
+  if (text === undefined) {
     console.log(
       `${manifestPath} was not found, so its dependencies were not updated. ` +
         'Use --manifest <path> to point to the manifest.json of your behavior pack.',
     );
+    return;
   }
+  const updated = setManifestDependencies(text, entries, manifestPath);
+  if (updated === text) return;
+  await fs.writeFile(manifestPath, updated);
+  console.log(`Updated dependencies in ${manifestPath}`);
 }
 
 type YamlWorkspace = Extract<Workspace, { type: 'pnpm' | 'yarn' }>;
@@ -307,6 +412,7 @@ async function install(
   manifestPath: string,
 ): Promise<void> {
   const { cwd, dependencies, workspace } = project;
+  const manifest = entries.some(isScriptModule) ? await readManifest(manifestPath) : undefined;
   const isCatalog = ({ pkg }: InstallEntry) => dependencies[pkg.name]?.catalog !== undefined;
   const catalogEntries = entries.filter(isCatalog);
   const groups = [
@@ -341,7 +447,7 @@ async function install(
     if (agent === 'npm') console.error(NPM_PEER_HINT);
     throw error;
   }
-  await updateManifest(manifestPath, entries);
+  await updateManifest(manifestPath, manifest, entries);
 }
 
 export type LatestCategory = 'stable-beta' | 'preview-beta';
