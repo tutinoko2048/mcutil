@@ -1,3 +1,4 @@
+import { detectPackageManager } from '@antfu/install-pkg';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parsePnpmWorkspaceYaml, PnpmWorkspaceYaml } from 'pnpm-workspace-yaml';
@@ -24,9 +25,14 @@ export interface Dependency {
   resolved?: string;
 }
 
-/** Where the catalogs are defined. */
+/** Where the catalogs are defined: YAML for pnpm and yarn, the root package.json for bun. */
 export type Workspace =
-  | { type: 'pnpm'; /** pnpm-workspace.yaml */ path: string; yaml: PnpmWorkspaceYaml }
+  | {
+      type: 'pnpm' | 'yarn';
+      /** pnpm-workspace.yaml or .yarnrc.yml */
+      path: string;
+      yaml: PnpmWorkspaceYaml;
+    }
   | { type: 'bun'; /** Root package.json */ path: string };
 
 export interface Project {
@@ -56,22 +62,57 @@ async function readPackageJson(dir: string): Promise<PackageJson | undefined> {
   return content === undefined ? undefined : (JSON.parse(content) as PackageJson);
 }
 
-/** Finds the nearest pnpm-workspace.yaml, or root package.json with `workspaces` (bun). */
-async function findWorkspace(
+async function findUp(
   cwd: string,
-): Promise<{ workspace: Workspace; catalogs: Catalogs } | undefined> {
+  match: (dir: string) => Promise<boolean>,
+): Promise<string | undefined> {
   for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
-    const yamlPath = path.join(dir, 'pnpm-workspace.yaml');
-    const content = await readFileIfExists(yamlPath);
-    if (content !== undefined) {
-      const yaml = parsePnpmWorkspaceYaml(content);
-      return { workspace: { type: 'pnpm', path: yamlPath, yaml }, catalogs: yaml.toJSON() ?? {} };
-    }
+    if (await match(dir)) return dir;
+    if (path.dirname(dir) === dir) return undefined;
+  }
+}
 
-    const pkgJson = await readPackageJson(dir);
-    if (pkgJson?.workspaces) {
-      const { workspaces } = pkgJson;
-      const nested = Array.isArray(workspaces) ? {} : workspaces;
+/** Nearest directory whose package.json has `workspaces`. */
+function findWorkspaceRoot(cwd: string): Promise<string | undefined> {
+  return findUp(cwd, async (dir) => (await readPackageJson(dir))?.workspaces !== undefined);
+}
+
+async function loadYamlWorkspace(
+  type: 'pnpm' | 'yarn',
+  file: string,
+): Promise<{ workspace: Workspace; catalogs: Catalogs }> {
+  const content = await readFileIfExists(file);
+  if (content === undefined) throw new Error(`${file} was not found.`);
+  const yaml = parsePnpmWorkspaceYaml(content);
+  return { workspace: { type, path: file, yaml }, catalogs: yaml.toJSON() ?? {} };
+}
+
+/**
+ * Loads the catalogs of the package manager that `installPackage` also detects, from:
+ * - pnpm: the nearest pnpm-workspace.yaml
+ * - yarn: .yarnrc.yml next to the root package.json (not the one in the home directory)
+ * - bun: `workspaces.catalog(s)` or top-level `catalog(s)` of the root package.json
+ */
+async function loadWorkspace(cwd: string): Promise<{ workspace: Workspace; catalogs: Catalogs }> {
+  const agent = await detectPackageManager(cwd);
+  const name = agent?.split('@')[0];
+  switch (name) {
+    case 'pnpm': {
+      const isWorkspace = async (dir: string) =>
+        (await readFileIfExists(path.join(dir, 'pnpm-workspace.yaml'))) !== undefined;
+      const dir = await findUp(cwd, isWorkspace);
+      if (!dir) throw new Error('pnpm-workspace.yaml was not found.');
+      return loadYamlWorkspace('pnpm', path.join(dir, 'pnpm-workspace.yaml'));
+    }
+    case 'yarn': {
+      const dir = (await findWorkspaceRoot(cwd)) ?? cwd;
+      return loadYamlWorkspace('yarn', path.join(dir, '.yarnrc.yml'));
+    }
+    case 'bun': {
+      const dir = await findWorkspaceRoot(cwd);
+      const pkgJson = dir && (await readPackageJson(dir));
+      if (!dir || !pkgJson) throw new Error('no package.json with workspaces was found.');
+      const nested = Array.isArray(pkgJson.workspaces) ? {} : (pkgJson.workspaces ?? {});
       return {
         workspace: { type: 'bun', path: path.join(dir, 'package.json') },
         catalogs: {
@@ -80,8 +121,10 @@ async function findWorkspace(
         },
       };
     }
-
-    if (path.dirname(dir) === dir) return undefined;
+    default:
+      throw new Error(
+        name ? `${name} does not support catalogs.` : 'the package manager could not be detected.',
+      );
   }
 }
 
@@ -100,12 +143,12 @@ export async function loadProject(cwd: string): Promise<Project> {
   const catalogDependencies = Object.entries(dependencies).filter(([, dep]) => dep.catalog);
   if (!catalogDependencies.length) return { cwd, dependencies };
 
-  const found = await findWorkspace(cwd);
-  if (!found) {
+  let found: Awaited<ReturnType<typeof loadWorkspace>>;
+  try {
+    found = await loadWorkspace(cwd);
+  } catch (error) {
     const [name, { specifier }] = catalogDependencies[0];
-    throw new Error(
-      `${name} uses "${specifier}", but neither pnpm-workspace.yaml nor a package.json with workspaces was found.`,
-    );
+    throw new Error(`${name} uses "${specifier}", but ${(error as Error).message}`);
   }
   const { catalog: defaultCatalog, catalogs } = found.catalogs;
   for (const [name, dep] of catalogDependencies) {
