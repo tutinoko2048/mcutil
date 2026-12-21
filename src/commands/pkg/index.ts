@@ -203,12 +203,14 @@ export async function updateManifestDependency(
 
 type InstallEntry = { pkg: PackageInfo; version: string };
 
+type PnpmWorkspace = Extract<Workspace, { type: 'pnpm' }>;
+
 /**
  * Writes the versions into the catalogs of pnpm-workspace.yaml, keeping comments and anchors.
  * Returns whether the file content changed.
  */
 export function applyCatalogVersions(
-  workspace: Workspace,
+  workspace: PnpmWorkspace,
   dependencies: Dependencies,
   entries: InstallEntry[],
 ): boolean {
@@ -218,42 +220,77 @@ export function applyCatalogVersions(
   return workspace.yaml.hasChanged();
 }
 
-// Catalog entries are written to pnpm-workspace.yaml first and installed with one `pnpm install`.
-// Like `pnpm add`, the change is kept when installing fails: pnpm may have already updated the
-// lockfile and node_modules by then.
-async function installCatalogEntries(
+function logCatalogUpdate(
+  workspace: Workspace,
+  dependencies: Dependencies,
   entries: InstallEntry[],
-  { dependencies, workspace }: Project,
-): Promise<void> {
-  if (!workspace) throw new Error('pnpm-workspace.yaml was not loaded.');
-  if (!applyCatalogVersions(workspace, dependencies, entries)) return;
-
-  await fs.writeFile(workspace.path, workspace.yaml.toString());
-  console.log(`Updated catalogs in ${workspace.path}:`);
+): void {
+  console.log(`Updating catalogs in ${workspace.path}:`);
   for (const { pkg, version } of entries) {
     console.log(`  ${pkg.name}@${version} (${dependencies[pkg.name]!.specifier})`);
   }
   console.log('Other workspace packages using these catalog entries are updated as well.');
+}
 
+// Catalog entries are written to pnpm-workspace.yaml first and installed with one `pnpm install`.
+// Like `pnpm add`, the change is kept when installing fails: pnpm may have already updated the
+// lockfile and node_modules by then.
+async function installPnpmCatalogEntries(
+  entries: InstallEntry[],
+  workspace: PnpmWorkspace,
+  dependencies: Dependencies,
+): Promise<void> {
+  if (!applyCatalogVersions(workspace, dependencies, entries)) return;
+
+  await fs.writeFile(workspace.path, workspace.yaml.toString());
+  logCatalogUpdate(workspace, dependencies, entries);
   await x('pnpm', ['install'], {
     nodeOptions: { cwd: path.dirname(workspace.path), stdio: 'inherit' },
     throwOnError: true,
   });
 }
 
-// Installs catalog entries with one `pnpm install`, and the rest in one package manager call per
-// dependency type, so packages are not left at mismatched versions.
-async function install(entries: InstallEntry[], project: Project): Promise<void> {
-  const { cwd, dependencies } = project;
-  const catalogEntries = entries.filter(({ pkg }) => dependencies[pkg.name]?.catalog);
-  if (catalogEntries.length) await installCatalogEntries(catalogEntries, project);
+type InstallGroup = {
+  entries: InstallEntry[];
+  additionalArgs: string[];
+  packageManager?: string;
+};
 
-  for (const dev of [true, false]) {
-    const specs = entries
-      .filter(({ pkg }) => pkg.dev === dev && !dependencies[pkg.name]?.catalog)
-      .map(({ pkg, version }) => `${pkg.name}@${version}`);
-    if (!specs.length) continue;
-    await installPackage(specs, { silent: false, cwd, dev, additionalArgs: ['-E'] });
+// pnpm catalog entries are installed with one `pnpm install`. The rest go through the package
+// manager in one call per group and dependency type, so packages are not left at mismatched
+// versions.
+async function install(entries: InstallEntry[], project: Project): Promise<void> {
+  const { cwd, dependencies, workspace } = project;
+  const isCatalog = ({ pkg }: InstallEntry) => dependencies[pkg.name]?.catalog !== undefined;
+  const catalogEntries = entries.filter(isCatalog);
+  const groups: InstallGroup[] = [
+    { entries: entries.filter((entry) => !isCatalog(entry)), additionalArgs: ['-E'] },
+  ];
+
+  if (catalogEntries.length) {
+    if (!workspace) throw new Error('Catalogs were not loaded.');
+    if (workspace.type === 'pnpm') {
+      await installPnpmCatalogEntries(catalogEntries, workspace, dependencies);
+    } else {
+      logCatalogUpdate(workspace, dependencies, catalogEntries);
+      // `bun add --catalog` updates the catalog each package refers to and keeps `catalog:` in
+      // package.json. Without it, bun replaces `catalog:` with the version.
+      groups.push({
+        entries: catalogEntries,
+        additionalArgs: ['-E', '--catalog'],
+        packageManager: 'bun',
+      });
+    }
+  }
+
+  for (const { entries: groupEntries, additionalArgs, packageManager } of groups) {
+    for (const dev of [true, false]) {
+      const specs = groupEntries
+        .filter(({ pkg }) => pkg.dev === dev)
+        .map(({ pkg, version }) => `${pkg.name}@${version}`);
+      if (!specs.length) continue;
+      await installPackage(specs, { silent: false, cwd, dev, packageManager, additionalArgs });
+    }
   }
   for (const { pkg, version } of entries) await updateManifestDependency(cwd, pkg, version);
 }

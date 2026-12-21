@@ -3,9 +3,16 @@ import path from 'node:path';
 import { parsePnpmWorkspaceYaml, PnpmWorkspaceYaml } from 'pnpm-workspace-yaml';
 import { PACKAGES } from './packages';
 
-type PackageJson = {
+type Catalogs = {
+  catalog?: Record<string, string>;
+  catalogs?: Record<string, Record<string, string>>;
+};
+
+type PackageJson = Catalogs & {
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
+  /** Bun reads catalogs from here, or from the top level of the root package.json. */
+  workspaces?: string[] | (Catalogs & { packages?: string[] });
 };
 
 export interface Dependency {
@@ -17,16 +24,16 @@ export interface Dependency {
   resolved?: string;
 }
 
-export interface Workspace {
-  path: string;
-  yaml: PnpmWorkspaceYaml;
-}
+/** Where the catalogs are defined. */
+export type Workspace =
+  | { type: 'pnpm'; /** pnpm-workspace.yaml */ path: string; yaml: PnpmWorkspaceYaml }
+  | { type: 'bun'; /** Root package.json */ path: string };
 
 export interface Project {
   cwd: string;
   /** Minecraft packages found in package.json, keyed by package name. */
   dependencies: Record<string, Dependency>;
-  /** Present when a dependency uses a pnpm catalog. */
+  /** Present when a dependency uses a catalog. */
   workspace?: Workspace;
 }
 
@@ -35,21 +42,52 @@ export function parseCatalogName(specifier: string): string | undefined {
   return specifier.slice('catalog:'.length).trim() || 'default';
 }
 
-async function findWorkspaceYaml(cwd: string): Promise<string | undefined> {
+async function readFileIfExists(file: string): Promise<string | undefined> {
+  try {
+    return await fs.readFile(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+async function readPackageJson(dir: string): Promise<PackageJson | undefined> {
+  const content = await readFileIfExists(path.join(dir, 'package.json'));
+  return content === undefined ? undefined : (JSON.parse(content) as PackageJson);
+}
+
+/** Finds the nearest pnpm-workspace.yaml, or root package.json with `workspaces` (bun). */
+async function findWorkspace(
+  cwd: string,
+): Promise<{ workspace: Workspace; catalogs: Catalogs } | undefined> {
   for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
-    const file = path.join(dir, 'pnpm-workspace.yaml');
-    try {
-      await fs.access(file);
-      return file;
-    } catch {}
+    const yamlPath = path.join(dir, 'pnpm-workspace.yaml');
+    const content = await readFileIfExists(yamlPath);
+    if (content !== undefined) {
+      const yaml = parsePnpmWorkspaceYaml(content);
+      return { workspace: { type: 'pnpm', path: yamlPath, yaml }, catalogs: yaml.toJSON() ?? {} };
+    }
+
+    const pkgJson = await readPackageJson(dir);
+    if (pkgJson?.workspaces) {
+      const { workspaces } = pkgJson;
+      const nested = Array.isArray(workspaces) ? {} : workspaces;
+      return {
+        workspace: { type: 'bun', path: path.join(dir, 'package.json') },
+        catalogs: {
+          catalog: nested.catalog ?? pkgJson.catalog,
+          catalogs: nested.catalogs ?? pkgJson.catalogs,
+        },
+      };
+    }
+
     if (path.dirname(dir) === dir) return undefined;
   }
 }
 
 export async function loadProject(cwd: string): Promise<Project> {
-  const pkgJson = JSON.parse(
-    await fs.readFile(path.join(cwd, 'package.json'), 'utf8'),
-  ) as PackageJson;
+  const pkgJson = await readPackageJson(cwd);
+  if (!pkgJson) throw new Error(`package.json was not found in ${cwd}`);
 
   const dependencies: Record<string, Dependency> = {};
   for (const { name } of PACKAGES) {
@@ -62,13 +100,14 @@ export async function loadProject(cwd: string): Promise<Project> {
   const catalogDependencies = Object.entries(dependencies).filter(([, dep]) => dep.catalog);
   if (!catalogDependencies.length) return { cwd, dependencies };
 
-  const workspacePath = await findWorkspaceYaml(cwd);
-  if (!workspacePath) {
+  const found = await findWorkspace(cwd);
+  if (!found) {
     const [name, { specifier }] = catalogDependencies[0];
-    throw new Error(`${name} uses "${specifier}", but no pnpm-workspace.yaml was found.`);
+    throw new Error(
+      `${name} uses "${specifier}", but neither pnpm-workspace.yaml nor a package.json with workspaces was found.`,
+    );
   }
-  const yaml = parsePnpmWorkspaceYaml(await fs.readFile(workspacePath, 'utf8'));
-  const { catalog: defaultCatalog, catalogs } = yaml.toJSON() ?? {};
+  const { catalog: defaultCatalog, catalogs } = found.catalogs;
   for (const [name, dep] of catalogDependencies) {
     dep.resolved =
       dep.catalog === 'default'
@@ -76,7 +115,7 @@ export async function loadProject(cwd: string): Promise<Project> {
         : catalogs?.[dep.catalog!]?.[name];
   }
 
-  return { cwd, dependencies, workspace: { path: workspacePath, yaml } };
+  return { cwd, dependencies, workspace: found.workspace };
 }
 
 /** Label for the current version, e.g. `2.3.0` or `2.3.0 (catalog:mc)`. */
