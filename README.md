@@ -42,6 +42,11 @@ Windowsの `mklink /D` 相当の処理を行うため、即座に実機で確認
 - インストール成功後、`manifest.json` があれば選択したScript APIモジュールの依存関係も追加・更新。プレリリースは `"beta"`、安定版は `"2.9.0"` のようなバージョン文字列を設定（`@minecraft/vanilla-data` は対象外）。既定は今のフォルダの `manifest.json` で、`--manifest <path>` でファイルかそのフォルダを指定できる。見つからなかったときはその旨を表示。書き換えるのは該当する `version` の値（と追加する依存）だけで、コメントやインデント、改行コードなどの書式はそのまま残す
 - 現在プロジェクトにインストールされているバージョンも表示
 - プロジェクトのパッケージマネージャ（`pnpm`, `npm`, `yarn`, `bun`）を自動検出してインストール
+- monorepoの catalog（`catalog:` / `catalog:<name>`）で管理しているパッケージにも対応。`package.json` の `catalog:` はそのままに、catalog の定義側のバージョンを書き換える
+  - pnpm: 最寄りの `pnpm-workspace.yaml` の `catalog` / `catalogs` を書き換えて `pnpm install`（コメントやアンカーは保持）
+  - yarn: ルートの `.yarnrc.yml` の `catalog` / `catalogs` を書き換えて `yarn install`
+  - bun: ルートの `package.json` の `workspaces.catalog(s)`（またはトップレベルの `catalog(s)`）を `bun add --catalog` で更新
+  - catalog はワークスペース全体で共有されるため、同じエントリを使う他のパッケージのバージョンも一緒に変わる。現在のバージョンは `2.13.0-beta.1.26.71-stable (catalog:mc)` のように catalog の値を表示
 
 ## 使い方
 

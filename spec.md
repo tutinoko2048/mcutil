@@ -67,6 +67,7 @@ manifest.jsonの既定の場所は今のフォルダ。`--manifest <path>` で�
 ちゃんとソートして見やすくする
 現在のバージョンもpackage.jsonから取得し、表示する
 使用するパッケージマネージャーを自動検出。不明な場合は選択肢を表示
+依存が `catalog:` / `catalog:<name>` の場合は、catalog の定義側のバージョンを更新し、package.json の `catalog:` は残す。pnpm は最寄りの pnpm-workspace.yaml、yarn はルートの .yarnrc.yml を、コメントやアンカーを保ったまま書き換えてから `install` を1回実行する。bun はルートの package.json の catalog を `bun add --catalog` で更新する。npm は catalog に対応していないためエラーにする。現在のバージョンには catalog の値を表示し、catalog に見つからない場合はそう表示する
 
 ## その他
 
