@@ -32,7 +32,9 @@
     "@antfu/install-pkg": "^2.1.0",
     "gunshi": "^0.37.3",
     "inquirer": "^14.3.1",
-    "semver": "^7.8.6"
+    "pnpm-workspace-yaml": "^1.9.1",
+    "semver": "^7.8.6",
+    "tinyexec": "^1.6.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
