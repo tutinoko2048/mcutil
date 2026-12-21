@@ -507,9 +507,7 @@ export async function runPkgFlow({
       console.log('Installation cancelled.');
       process.exit(0);
     }
-
-    console.error(error);
-    process.exit(1);
+    throw error;
   }
 }
 

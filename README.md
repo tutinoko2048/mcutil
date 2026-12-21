@@ -83,6 +83,9 @@ mcutil pkg --latest stable-beta "@minecraft/*"
 
 # パックのフォルダにある manifest.json も更新
 mcutil pkg --latest stable-beta --manifest pack
+
+# エラー時にスタックトレースも表示（どのコマンドにも付けられる）
+mcutil pkg --debug
 ```
 
 ## 動作環境

@@ -104,9 +104,7 @@ export async function runLinkFlow(): Promise<void> {
       console.log('Linking cancelled.');
       process.exit(0);
     }
-
-    console.error(error);
-    process.exit(1);
+    throw error;
   }
 }
 

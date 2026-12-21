@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { cli, define } from 'gunshi';
+import { cli, define, plugin } from 'gunshi';
 import inquirer, { DistinctQuestion } from 'inquirer';
+import { inspect } from 'node:util';
 import { linkCommand, runLinkFlow } from './commands/link';
 import { pkgCommand, runPkgFlow } from './commands/pkg';
 import { createCommand, initCommand, runCreateFlow, runInitFlow } from './commands/template';
@@ -34,12 +35,8 @@ const mainCommand = define({
     ];
 
     const { feature } = await inquirer.prompt(questions).catch((error) => {
-      if (error.name === 'ExitPromptError') {
-        process.exit(0);
-      }
-
-      console.error(error);
-      process.exit(1);
+      if (error.name === 'ExitPromptError') process.exit(0);
+      throw error;
     });
 
     if (feature === 'link') {
@@ -57,9 +54,27 @@ const mainCommand = define({
   },
 });
 
+// Adds --debug to every command, so that gunshi accepts it and lists it in --help. Errors are
+// handled outside the commands, so it is read from argv there.
+const debugOption = plugin({
+  id: 'mcutil:debug',
+  setup: (ctx) =>
+    ctx.addGlobalOption('debug', {
+      type: 'boolean',
+      description: 'Show the stack trace when an error occurs',
+    }),
+});
+
+/** Prints the message only, or the whole error with its stack and cause with --debug. */
+function formatError(error: unknown, debug: boolean): string {
+  if (debug) return inspect(error);
+  return `Error: ${error instanceof Error ? error.message : String(error)}`;
+}
+
 cli(process.argv.slice(2), mainCommand, {
   name: 'mcutil',
   version: pkg.version ?? '0.0.0',
+  plugins: [debugOption],
   subCommands: {
     init: initCommand,
     create: createCommand,
@@ -71,6 +86,9 @@ cli(process.argv.slice(2), mainCommand, {
     console.log('Cancelled.');
     return;
   }
-  console.error(error);
+  const args = process.argv.slice(2);
+  const end = args.indexOf('--');
+  const debug = (end === -1 ? args : args.slice(0, end)).includes('--debug');
+  console.error(formatError(error, debug));
   process.exitCode = 1;
 });

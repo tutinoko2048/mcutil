@@ -23,6 +23,10 @@
 
 ヘルプ情報を表示
 
+## `--debug`
+
+エラーが起きたときは `Error: <メッセージ>` の1行だけを表示し、終了コード1で終了する。`--debug` を付けると、スタックトレースと原因（cause）も表示する。どのコマンドにも付けられる
+
 ## core features
 
 ### `mcutil init` / `mcutil create [folder]`
