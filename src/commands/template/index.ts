@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { define } from 'gunshi';
+import { define, type Args, type ArgValues } from 'gunshi';
 import inquirer from 'inquirer';
 
 const execFileAsync = promisify(execFile);
@@ -24,7 +24,9 @@ const RESOURCE_PACK_MANIFEST = {
   modules: [{ type: 'resources', uuid: '', version: '1.0.0' }],
 };
 
-export type ConflictPolicy = 'replace' | 'skip' | 'rename';
+const CONFLICT_POLICIES = ['replace', 'skip', 'rename'] as const;
+
+export type ConflictPolicy = (typeof CONFLICT_POLICIES)[number];
 export type TemplateType = (typeof TYPE_ALIASES)[keyof typeof TYPE_ALIASES];
 
 export function resolveProjectPath(input: string, cwd: string): string {
@@ -164,7 +166,18 @@ export async function prepareTemplate(type: TemplateType, source: string): Promi
   ]);
 }
 
-async function runTemplateFlow(target: string, type?: TemplateType): Promise<void> {
+/** Answers given as options. Only what is missing is prompted for. */
+export interface TemplateOptions {
+  type?: TemplateType;
+  name?: string;
+  conflict?: ConflictPolicy;
+}
+
+async function runTemplateFlow(
+  target: string,
+  { type, name, conflict }: TemplateOptions,
+): Promise<void> {
+  if (name !== undefined && !name.trim()) throw new Error('Addon name is required.');
   if (!type) {
     ({ type } = await inquirer.prompt<{ type: TemplateType }>([
       {
@@ -178,21 +191,24 @@ async function runTemplateFlow(target: string, type?: TemplateType): Promise<voi
       },
     ]));
   }
-  const { addonName } = await inquirer.prompt<{ addonName: string }>([
-    {
-      name: 'addonName',
-      type: 'input',
-      message: 'Addon name:',
-      default: path.basename(target),
-      validate: (value: string) => value.trim().length > 0 || 'Addon name is required.',
-    },
-  ]);
+  if (name === undefined) {
+    ({ name } = await inquirer.prompt<{ name: string }>([
+      {
+        name: 'name',
+        type: 'input',
+        message: 'Addon name:',
+        default: path.basename(target),
+        validate: (value: string) => value.trim().length > 0 || 'Addon name is required.',
+      },
+    ]));
+  }
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'mcutil-template-'));
   try {
     const source = path.join(temporary, 'template');
     await prepareTemplate(type, source);
-    await expandTemplate(source, target, addonName.trim(), async (conflicts) => {
+    await expandTemplate(source, target, name.trim(), async (conflicts) => {
       console.log(`${conflicts.length} existing file(s): ${conflicts.join(', ')}`);
+      if (conflict) return conflict;
       const { policy } = await inquirer.prompt<{ policy: ConflictPolicy }>([
         {
           name: 'policy',
@@ -212,11 +228,11 @@ async function runTemplateFlow(target: string, type?: TemplateType): Promise<voi
   }
 }
 
-export async function runInitFlow(type?: TemplateType): Promise<void> {
-  await runTemplateFlow(process.cwd(), type);
+export async function runInitFlow(options: TemplateOptions = {}): Promise<void> {
+  await runTemplateFlow(process.cwd(), options);
 }
 
-export async function runCreateFlow(input?: string, type?: TemplateType): Promise<void> {
+export async function runCreateFlow(input?: string, options: TemplateOptions = {}): Promise<void> {
   if (!input) {
     const answer = await inquirer.prompt<{ folder: string }>([
       {
@@ -229,33 +245,49 @@ export async function runCreateFlow(input?: string, type?: TemplateType): Promis
     input = answer.folder;
   }
   if (!input.trim()) throw new Error('Folder is required.');
-  await runTemplateFlow(resolveProjectPath(input, process.cwd()), type);
+  await runTemplateFlow(resolveProjectPath(input, process.cwd()), options);
 }
 
-const typeArg = {
-  type: 'enum',
-  choices: Object.keys(TYPE_ALIASES) as (keyof typeof TYPE_ALIASES)[],
-  description:
-    'Template to expand: bp/behavior (Script API behavior pack) or rp/resource (resource pack manifest)',
-} as const;
+const templateArgs = {
+  type: {
+    type: 'enum',
+    choices: Object.keys(TYPE_ALIASES) as (keyof typeof TYPE_ALIASES)[],
+    description:
+      'Template to expand: bp/behavior (Script API behavior pack) or rp/resource (resource pack manifest)',
+  },
+  name: {
+    type: 'string',
+    description: 'Addon name to set in manifest.json',
+  },
+  conflict: {
+    type: 'enum',
+    choices: CONFLICT_POLICIES,
+    description:
+      'How to handle existing files: replace, skip, or rename (save template files with numbered names)',
+  },
+} as const satisfies Args;
+
+function toOptions({ type, name, conflict }: ArgValues<typeof templateArgs>): TemplateOptions {
+  return { type: type && TYPE_ALIASES[type], name, conflict };
+}
 
 export const initCommand = define({
   name: 'init',
   description: 'Expand a pack template in the current folder',
-  args: { type: typeArg },
-  run: (ctx) => runInitFlow(ctx.values.type && TYPE_ALIASES[ctx.values.type]),
+  args: templateArgs,
+  run: (ctx) => runInitFlow(toOptions(ctx.values)),
 });
 
 export const createCommand = define({
   name: 'create',
   description: 'Create a folder and expand a pack template',
   args: {
-    type: typeArg,
+    ...templateArgs,
     folder: {
       type: 'positional',
       required: false,
       description: 'Project folder (relative or absolute path)',
     },
   },
-  run: (ctx) => runCreateFlow(ctx.values.folder, ctx.values.type && TYPE_ALIASES[ctx.values.type]),
+  run: (ctx) => runCreateFlow(ctx.values.folder, toOptions(ctx.values)),
 });

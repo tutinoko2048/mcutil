@@ -15,11 +15,12 @@ Minecraft Bedrock Edition（統合版）のアドオン開発を支援するCLI�
 
 どちらも `manifest.json` のヘッダーと各モジュールには別々のUUIDを生成します。
 
-アドオン名を入力すると、`manifest.json` の `header.name` に設定します。初期値は展開先のフォルダ名です。
+アドオン名を入力すると、`manifest.json` の `header.name` に設定します。初期値は展開先のフォルダ名です。`--name` で指定すると入力を省けます。
 
 - `init` は現在のフォルダに展開します。
 - `create` は入力した相対パスまたは絶対パスのフォルダを作成して展開します。既存のフォルダも使用できます。
-- 同名ファイルがある場合は、最初に一度「置き替え」「skip」「展開側に連番を付けて保存」を選びます。
+- 同名ファイルがある場合は、最初に一度「置き替え」「skip」「展開側に連番を付けて保存」を選びます。`--conflict <replace|skip|rename>` で先に決めておくこともできます。
+- フォルダ・`--type`・`--name` をすべて指定し、既存のフォルダに展開するときは `--conflict` も付けると、対話なしで実行できます。
 
 ### 🔗 `link`
 
@@ -75,6 +76,10 @@ mcutil create C:\Projects\my-addon
 
 # 種類を指定して展開（bp・behavior: ビヘイビアパック / rp・resource: リソースパック）
 mcutil create my-addon-rp --type rp
+
+# 対話なしで展開（CI やスクリプト向け）
+mcutil create my-addon --type bp --name "My Addon"
+mcutil init --type bp --name "My Addon" --conflict skip
 
 # Pkg機能の直接実行
 mcutil pkg
