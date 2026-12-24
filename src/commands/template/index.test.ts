@@ -3,7 +3,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vite-plus/test';
-import { expandTemplate, prepareTemplate, resolveProjectPath, type ConflictPolicy } from './index';
+import {
+  expandTemplate,
+  prepareTemplate,
+  resolveProjectPath,
+  runCreateFlow,
+  type ConflictPolicy,
+} from './index';
 
 it('resolves relative and absolute project folders', () => {
   const cwd = path.join(os.tmpdir(), 'mcutil-cwd');
@@ -118,4 +124,32 @@ it('creates a resource pack with only a manifest', async () => {
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+it('creates a pack without prompts when every answer is given', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mcutil-options-test-'));
+  try {
+    const target = path.join(root, 'target');
+    const manifestName = async () =>
+      JSON.parse(await fs.readFile(path.join(target, 'manifest.json'), 'utf8')).header.name;
+
+    await runCreateFlow(target, { type: 'rp', name: ' First ' });
+    expect(await manifestName()).toBe('First');
+
+    await runCreateFlow(target, { type: 'rp', name: 'Second', conflict: 'skip' });
+    expect(await manifestName()).toBe('First');
+
+    await runCreateFlow(target, { type: 'rp', name: 'Second', conflict: 'replace' });
+    expect(await manifestName()).toBe('Second');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('rejects an empty addon name', async () => {
+  const target = path.join(os.tmpdir(), `mcutil-${randomUUID()}`);
+  await expect(runCreateFlow(target, { type: 'rp', name: ' ' })).rejects.toThrow(
+    'Addon name is required.',
+  );
+  await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
 });
